@@ -1,6 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'pathe'
 import { describe, expect, it } from 'vitest'
-import { dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
+import { createUnimport, dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
 import { scanExports } from '../src/node/scan-dirs'
 
 describe('scan-dirs', () => {
@@ -340,6 +342,26 @@ describe('scan-dirs', () => {
       { name: 'Legacy', as: 'Legacy', from: '/app/legacy.mjs' },
       { name: 'Legacy', as: 'Legacy', from: '/app/legacy.d.ts', type: true, declarationType: 'class' },
     ])
+  })
+  it('should not emit named import for export default class', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'unimport-default-class-'))
+    try {
+      const file = join(dir, 'MyClass.js')
+      await writeFile(file, 'export default class MyClass {}\n', 'utf-8')
+
+      const exports = await scanExports(file, true)
+      expect(exports).toEqual([
+        { name: 'default', as: 'MyClass', from: file },
+      ])
+
+      const unimport = createUnimport({})
+      await unimport.scanImportsFromFile(file)
+      const { code } = await unimport.injectImports('new MyClass()')
+      expect(code).toBe(`import MyClass from '${file}';\nnew MyClass()`)
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
