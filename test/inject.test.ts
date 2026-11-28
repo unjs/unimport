@@ -419,4 +419,38 @@ import { baz } from 'baz'
 
     expect((await injectImports(code)).code).toBe(code)
   })
+
+  it('does not inject imports for generator and generic function declarations', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'useFoo', from: 'test-id' }],
+    })
+
+    for (const code of [
+      'function* useFoo() {}\nuseFoo()',
+      'function *useFoo() {}\nuseFoo()',
+      'async function* useFoo() {}\nuseFoo()',
+      'function useFoo<T>(value: T) {}\nuseFoo(1)',
+      'function* useFoo<T>(value: T) {}\nuseFoo(1)',
+    ]) {
+      expect((await injectImports(code)).code).toBe(code)
+    }
+  })
+
+  it('does not treat identifiers starting with "function" as function declarations', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'Foo', from: 'test-id' }],
+    })
+
+    const code = 'functionFoo()\nFoo()'
+    expect((await injectImports(code)).code).toBe('import { Foo } from \'test-id\';\nfunctionFoo()\nFoo()')
+  })
+
+  it('does not treat property access multiplication as a generator declaration', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'useFoo', from: 'test-id' }],
+    })
+
+    const code = 'const obj = { function: 2 }\nobj.function * useFoo()'
+    expect((await injectImports(code)).code).toBe('import { useFoo } from \'test-id\';\nconst obj = { function: 2 }\nobj.function * useFoo()')
+  })
 })
