@@ -208,6 +208,8 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
           imports.push({ name, as: name, from: filepath, ...additional })
       }
       else if (exp.type === 'declaration') {
+        if (/^export\s+default\b/.test(exp.code))
+          continue
         for (const name of exp.names) {
           if (JS_RESERVED_WORDS.has(name))
             continue
