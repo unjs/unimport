@@ -444,4 +444,13 @@ import { baz } from 'baz'
     const code = 'functionFoo()\nFoo()'
     expect((await injectImports(code)).code).toBe('import { Foo } from \'test-id\';\nfunctionFoo()\nFoo()')
   })
+
+  it('does not treat property access multiplication as a generator declaration', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'useFoo', from: 'test-id' }],
+    })
+
+    const code = 'const obj = { function: 2 }\nobj.function * useFoo()'
+    expect((await injectImports(code)).code).toBe('import { useFoo } from \'test-id\';\nconst obj = { function: 2 }\nobj.function * useFoo()')
+  })
 })
