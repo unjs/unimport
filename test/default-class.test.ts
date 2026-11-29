@@ -11,7 +11,7 @@ describe('export default class', () => {
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'unimport-default-class-'))
     file = join(dir, 'MyClass.js')
-    await writeFile(file, 'export default class MyClass {\n  hello() { return 1 }\n}\n', 'utf-8')
+    await writeFile(file, 'export default class MyClass {\n  hello() { return 1 }\n  value = 42\n}\n', 'utf-8')
   })
 
   afterAll(async () => {
@@ -25,5 +25,18 @@ describe('export default class', () => {
 
     expect(result.code).toContain('import MyClass from')
     expect(result.code).not.toMatch(/import\s*\{\s*MyClass\s*\}/)
+  })
+
+  it('re-exports the class under its own name in the type declarations', async () => {
+    const unimport = createUnimport({})
+    await unimport.scanImportsFromFile(file)
+    const dts = await unimport.generateTypeDeclarations({
+      resolvePath: () => './MyClass',
+    })
+
+    // The module only has a `default` export, so a named re-export would point
+    // at a binding that does not exist.
+    expect(dts).toContain(`export type { default as MyClass } from './MyClass'`)
+    expect(dts).not.toMatch(/export type \{ MyClass \}/)
   })
 })

@@ -218,7 +218,11 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
           if (!isDefaultExport)
             imports.push({ name, as: name, from: filepath, ...additional })
           if (exp.declarationType === 'enum' || exp.declarationType === 'const enum' || exp.declarationType === 'class') {
-            imports.push({ name, as: name, from: filepath, type: true, declarationType: exp.declarationType, ...additional })
+            // A default-exported class/enum is only reachable as `default`, so its
+            // type re-export has to be emitted as `export type { default as X }`.
+            // Recording the declaration name as the imported name would emit a
+            // specifier the module does not export.
+            imports.push({ name: isDefaultExport ? 'default' : name, as: name, from: filepath, type: true, declarationType: exp.declarationType, ...additional })
           }
         }
       }
