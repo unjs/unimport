@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ts from 'typescript'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createUnimport } from '../src'
 
@@ -10,7 +11,7 @@ describe('export default class', () => {
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'unimport-default-class-'))
-    file = join(dir, 'MyClass.js')
+    file = join(dir, 'MyClass.ts')
     await writeFile(file, 'export default class MyClass {\n  hello() { return 1 }\n  value = 42\n}\n', 'utf-8')
   })
 
@@ -38,5 +39,57 @@ describe('export default class', () => {
     // at a binding that does not exist.
     expect(dts).toContain(`export type { default as MyClass } from './MyClass'`)
     expect(dts).not.toMatch(/export type \{ MyClass \}/)
+  })
+
+  // The string assertions above pass as long as the re-export is spelled
+  // correctly, but they do not prove a consumer actually sees the class's
+  // members. Compile a real consumer so the declarations are type-checked the
+  // way users consume them.
+  it('emits declarations a strict consumer can type-check', async () => {
+    const unimport = createUnimport({})
+    await unimport.scanImportsFromFile(file)
+
+    const dtsFile = join(dir, 'auto-imports.d.ts')
+    const consumerFile = join(dir, 'consumer.ts')
+
+    await writeFile(
+      dtsFile,
+      await unimport.generateTypeDeclarations({ resolvePath: () => './MyClass' }),
+      'utf-8',
+    )
+    await writeFile(
+      consumerFile,
+      [
+        'const instance: MyClass = new MyClass()',
+        'instance.value.toFixed()',
+        '// @ts-expect-error \'value\' is a number',
+        'instance.value.toUpperCase()',
+        '',
+      ].join('\n'),
+      'utf-8',
+    )
+
+    const program = ts.createProgram({
+      rootNames: [consumerFile, dtsFile],
+      options: {
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        target: ts.ScriptTarget.ESNext,
+      },
+    })
+
+    const messages = ts.getPreEmitDiagnostics(program).map((diagnostic) => {
+      const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')
+      const file = diagnostic.file?.fileName
+      return file ? `${file}: ${text}` : text
+    })
+
+    // A `MyClass` that lost its members widens `value` to `any`, which makes
+    // the `@ts-expect-error` above unused (TS2578) instead of suppressing a
+    // real error.
+    expect(messages).toEqual([])
   })
 })
