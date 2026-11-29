@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'pathe'
 import { describe, expect, it } from 'vitest'
 import { dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
@@ -226,6 +228,65 @@ describe('scan-dirs', () => {
       import { myBazFunction } from 'nested/bar/baz.ts';
       import { subFoo } from 'nested/bar/sub/index.ts';"
     `)
+  })
+
+  it('should resolve re-exports through a custom resolveId', async () => {
+    // `export * from '#shared/types/test'` cannot be resolved by the file system or by
+    // module resolution, so the file it points at is never scanned without a resolver.
+    const root = await mkdtemp(join(tmpdir(), 'unimport-resolve-id-'))
+    const typesDir = join(root, 'shared/types')
+    await mkdir(typesDir, { recursive: true })
+    await writeFile(join(typesDir, 'index.ts'), `export * from '#shared/types/test'\n`)
+    await writeFile(join(typesDir, 'test.ts'), `export interface Test { name: string }\nexport const testConst = 1\n`)
+
+    try {
+      const withoutResolver = await scanDirExports([{ glob: join(typesDir, 'index.ts') }])
+      expect(withoutResolver.some(i => i.name === 'testConst')).toBe(false)
+
+      const withResolver = await scanDirExports([{ glob: join(typesDir, 'index.ts') }], {
+        resolveId: id => id.startsWith('#shared/')
+          ? join(root, 'shared', id.slice('#shared/'.length))
+          : undefined,
+      })
+
+      expect(withResolver.some(i => i.name === 'testConst')).toBe(true)
+      expect(withResolver.find(i => i.name === 'Test')).toMatchObject({ type: true })
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('should resolve bare specifiers re-exported by an alias target', async () => {
+    // `#shared` resolves to `consumer/shared.ts`, which in turn re-exports a bare
+    // package. That package only exists in `consumer/node_modules`, so module
+    // resolution has to start from the file being scanned instead of the cwd.
+    const root = await mkdtemp(join(tmpdir(), 'unimport-alias-bare-'))
+    const consumerDir = join(root, 'consumer')
+    const depDir = join(consumerDir, 'node_modules/fixture-dep')
+    await mkdir(depDir, { recursive: true })
+    await writeFile(join(depDir, 'package.json'), JSON.stringify({
+      name: 'fixture-dep',
+      type: 'module',
+      exports: './index.js',
+    }))
+    await writeFile(join(depDir, 'index.js'), `export const nestedMarker = 2\n`)
+    await writeFile(join(consumerDir, 'public.ts'), `export * from '#shared'\n`)
+    await writeFile(
+      join(consumerDir, 'shared.ts'),
+      `export const localMarker = 1\nexport * from 'fixture-dep'\n`,
+    )
+
+    try {
+      const imports = await scanExports(join(consumerDir, 'public.ts'), false, new Set(), {
+        resolveId: id => id === '#shared' ? join(consumerDir, 'shared.ts') : undefined,
+      })
+
+      expect(imports.map(i => i.name).sort()).toEqual(['localMarker', 'nestedMarker'])
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('scanDirs should respect dirs order', async () => {
