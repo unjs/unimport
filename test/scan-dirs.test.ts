@@ -257,6 +257,38 @@ describe('scan-dirs', () => {
     }
   })
 
+  it('should resolve bare specifiers re-exported by an alias target', async () => {
+    // `#shared` resolves to `consumer/shared.ts`, which in turn re-exports a bare
+    // package. That package only exists in `consumer/node_modules`, so module
+    // resolution has to start from the file being scanned instead of the cwd.
+    const root = await mkdtemp(join(tmpdir(), 'unimport-alias-bare-'))
+    const consumerDir = join(root, 'consumer')
+    const depDir = join(consumerDir, 'node_modules/fixture-dep')
+    await mkdir(depDir, { recursive: true })
+    await writeFile(join(depDir, 'package.json'), JSON.stringify({
+      name: 'fixture-dep',
+      type: 'module',
+      exports: './index.js',
+    }))
+    await writeFile(join(depDir, 'index.js'), `export const nestedMarker = 2\n`)
+    await writeFile(join(consumerDir, 'public.ts'), `export * from '#shared'\n`)
+    await writeFile(
+      join(consumerDir, 'shared.ts'),
+      `export const localMarker = 1\nexport * from 'fixture-dep'\n`,
+    )
+
+    try {
+      const imports = await scanExports(join(consumerDir, 'public.ts'), false, new Set(), {
+        resolveId: id => id === '#shared' ? join(consumerDir, 'shared.ts') : undefined,
+      })
+
+      expect(imports.map(i => i.name).sort()).toEqual(['localMarker', 'nestedMarker'])
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('scanDirs should respect dirs order', async () => {
     const firstFolder = join(__dirname, '../playground/composables')
     const secondFolder = join(__dirname, '../playground/composables-override')

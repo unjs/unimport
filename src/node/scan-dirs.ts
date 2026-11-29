@@ -4,7 +4,7 @@ import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findExports, findTypeExports, resolve as mllyResolve } from 'mlly'
 import { basename, dirname, join, normalize, parse as parsePath, resolve } from 'pathe'
 import pm from 'picomatch'
@@ -209,9 +209,11 @@ async function resolveSubfileSpecifier(specifier: string, filepath: string, opti
     catch {}
   }
 
-  // 3. Module resolution
+  // 3. Module resolution, relative to the file being scanned so that bare
+  //    specifiers re-exported by an alias target resolve from that target's
+  //    location rather than from the current working directory.
   try {
-    const resolved = normalize(fileURLToPath(await mllyResolve(specifier)))
+    const resolved = normalize(fileURLToPath(await mllyResolve(specifier, { url: pathToFileURL(filepath) })))
     if (existsSync(resolved))
       return resolved
   }
