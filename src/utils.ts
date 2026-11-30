@@ -250,7 +250,7 @@ export function toTypeDeclarationItems(imports: Import[], options?: TypeDeclarat
       //
       // A plain `export ... from` is not permitted inside `declare global`
       // (TS2666), and suppressing it with `@ts-ignore` leaves the namespace
-      // unusable, so alias a top-level `import * as` instead (emitted by
+      // unusable, so alias a top-level import instead (emitted by
       // `toTypeDeclarationFile`) to keep both the value and the namespace.
       if (i.namespace) {
         const exported = i.as ?? i.name
@@ -281,16 +281,21 @@ export function toTypeDeclarationFile(imports: Import[], options?: TypeDeclarati
   if (exportHelper)
     declaration += 'export {}\n'
 
-  // Namespace imports are aliased to a top-level `import * as` so that
-  // `declare global` can expose them with `export import` — a plain
-  // `export ... from` is not permitted in a module augmentation (TS2666).
+  // Namespace imports are aliased to a top-level import so that `declare
+  // global` can expose them with `export import` — a plain `export ... from`
+  // is not permitted in a module augmentation (TS2666).
+  //
+  // The alias must be a *named* import: `export * as foo from './barrel'`
+  // makes `foo` a named export of `./barrel`, not the module itself. Using
+  // `import * as` here would describe `./barrel` one level too high, so
+  // `foo.Bar` would resolve against the barrel instead of the namespace.
   const aliases = new Set<string>()
   for (const i of imports) {
     if (!i.namespace || aliases.has(i.name))
       continue
     aliases.add(i.name)
     const from = options?.resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
-    declaration += `import * as ${NAMESPACE_ALIAS_PREFIX}${i.name} from '${from}'\n`
+    declaration += `import { ${i.name} as ${NAMESPACE_ALIAS_PREFIX}${i.name} } from '${from}'\n`
   }
 
   declaration += `declare global {\n${items.map(i => `  ${i}`).join('\n')}\n}`
