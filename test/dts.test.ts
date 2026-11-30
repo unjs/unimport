@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import ts from 'typescript'
 import { expect, it } from 'vitest'
 import { createUnimport } from '../src'
 
@@ -66,6 +70,7 @@ it('dts', async () => {
   )
     .toMatchInlineSnapshot(`
       "export {}
+      import { named as __unimport_named } from '<root>/playground/composables/nested/bar/index'
       declare global {
         const $: typeof import('jquery').$
         const BAR: typeof import('<root>/playground/composables/comma-separated').BAR
@@ -86,7 +91,6 @@ it('dts', async () => {
         const myBazFunction: typeof import('<root>/playground/composables/nested/bar/baz').myBazFunction
         const myfunc1: typeof import('<root>/playground/composables/nested/bar/named').myfunc1
         const myfunc2: typeof import('<root>/playground/composables/nested/bar/named').myfunc2
-        const named: typeof import('<root>/playground/composables/nested/bar/index').named
         const nested: typeof import('<root>/playground/composables/nested/index').default
         const pkg: typeof import('pkg/dts').pkg
         const reactive: typeof import('vue').reactive
@@ -102,6 +106,7 @@ it('dts', async () => {
         const vanillaAMJS: typeof import('<root>/playground/composables/vanilla').vanillaAMJS
         const vanillaB: typeof import('<root>/playground/composables/vanilla').vanillaB
         const vanillaBMJS: typeof import('<root>/playground/composables/vanilla').vanillaBMJS
+        export import named = __unimport_named
       }
       // for type re-export
       declare global {
@@ -208,4 +213,91 @@ it('should generate value and type declarations for complementary imports', asyn
       import('module')
     }"
   `)
+})
+
+it('should re-export namespace exports so they can be used in type positions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unimport-namespace-dts-'))
+  try {
+    await writeFile(join(dir, 'inner.ts'), 'export type Item = { value: number }\n', 'utf-8')
+    await writeFile(join(dir, 'barrel.ts'), `export * as api from './inner'\n`, 'utf-8')
+
+    // `export * as api from './inner.ts'` produces a namespace. Declaring it as
+    // `const api: typeof import('./barrel').api` only exposes a value, which
+    // breaks namespace usages such as `api.Item` with `TS2503`.
+    const { generateTypeDeclarations, scanImportsFromFile } = createUnimport({})
+    await scanImportsFromFile(join(dir, 'barrel.ts'))
+
+    await expect(generateTypeDeclarations({
+      resolvePath: () => './barrel',
+    })).resolves.toMatchInlineSnapshot(`
+      "export {}
+      import { api as __unimport_api } from './barrel'
+      declare global {
+        export import api = __unimport_api
+      }"
+    `)
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// The alias has to be a named import: the namespace name is a named export of
+// the scanned file, not the file's module object. `import * as` describes the
+// barrel one level too high, so `api.Item` resolves against the barrel and
+// fails with TS2694/TS2339.
+it('should emit namespace declarations a strict consumer can type-check', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unimport-namespace-consumer-'))
+  try {
+    for (const [name, content] of [
+      ['inner.ts', 'export type Item = { value: number }\nexport function make(): Item { return { value: 42 } }\n'],
+      ['barrel.ts', `export * as api from './inner'\n`],
+    ] as const) {
+      await writeFile(join(dir, name), content, 'utf-8')
+    }
+
+    const { generateTypeDeclarations, scanImportsFromFile } = createUnimport({})
+    await scanImportsFromFile(join(dir, 'barrel.ts'))
+
+    const dtsFile = join(dir, 'auto-imports.d.ts')
+    const consumerFile = join(dir, 'consumer.ts')
+
+    await writeFile(
+      dtsFile,
+      await generateTypeDeclarations({ resolvePath: () => './barrel' }),
+      'utf-8',
+    )
+    await writeFile(
+      consumerFile,
+      [
+        'const item: api.Item = api.make()',
+        'item.value.toFixed()',
+        '',
+      ].join('\n'),
+      'utf-8',
+    )
+
+    const program = ts.createProgram({
+      rootNames: [consumerFile, dtsFile],
+      options: {
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        target: ts.ScriptTarget.ESNext,
+      },
+    })
+
+    const messages = ts.getPreEmitDiagnostics(program).map((diagnostic) => {
+      const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')
+      const file = diagnostic.file?.fileName
+      return file ? `${file}: ${text}` : text
+    })
+
+    expect(messages).toEqual([])
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
