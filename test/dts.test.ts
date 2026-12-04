@@ -242,14 +242,15 @@ it('should produce no diagnostics when typechecked with skipLibCheck disabled', 
     types: [],
   }
   const baseHost = ts.createCompilerHost(options)
-  const dir = baseHost.getCurrentDirectory()
+  const normalize = (p: string) => baseHost.getCanonicalFileName(p.replace(/\\/g, '/'))
+  const dir = baseHost.getCurrentDirectory().replace(/\\/g, '/')
   const dtsFile = `${dir}/virtual-imports.d.ts`
   const consumerFile = `${dir}/virtual-consumer.ts`
   const files = new Map([
-    [`${dir}/virtual-types.ts`, 'export interface Foo { bar: string }\nexport type Bar = number\n'],
-    [dtsFile, dts],
+    [normalize(`${dir}/virtual-types.ts`), 'export interface Foo { bar: string }\nexport type Bar = number\n'],
+    [normalize(dtsFile), dts],
     [
-      consumerFile,
+      normalize(consumerFile),
       [
         'export const a: Foo = { bar: "ok" }',
         '// @ts-expect-error Foo.bar is string',
@@ -262,11 +263,14 @@ it('should produce no diagnostics when typechecked with skipLibCheck disabled', 
   ])
   const host: ts.CompilerHost = {
     ...baseHost,
-    fileExists: f => files.has(f) || baseHost.fileExists(f),
-    readFile: f => files.get(f) ?? baseHost.readFile(f),
-    getSourceFile: (f, lv, onErr, create) => files.has(f)
-      ? ts.createSourceFile(f, files.get(f)!, lv)
-      : baseHost.getSourceFile(f, lv, onErr, create),
+    fileExists: f => files.has(normalize(f)) || baseHost.fileExists(f),
+    readFile: f => files.get(normalize(f)) ?? baseHost.readFile(f),
+    getSourceFile: (f, lv, onErr, create) => {
+      const content = files.get(normalize(f))
+      return content !== undefined
+        ? ts.createSourceFile(f, content, lv)
+        : baseHost.getSourceFile(f, lv, onErr, create)
+    },
   }
   const program = ts.createProgram([dtsFile, consumerFile], options, host)
   const diagnostics = ts.getPreEmitDiagnostics(program)
