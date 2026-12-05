@@ -63,6 +63,7 @@ catalogs:
     acorn: ^8.18.0
     escape-string-regexp: ^5.0.0
     estree-walker: ^3.0.3
+    js-tokens: ^10.0.0
     local-pkg: ^1.2.1
     magic-string: ^1.2.3
     mlly: ^1.8.2

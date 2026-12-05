@@ -1,4 +1,5 @@
 import type { StripLiteralOptions } from 'strip-literal'
+import jsTokens from 'js-tokens'
 import { stripLiteral } from 'strip-literal'
 
 export const RE_EXCLUDE = [
@@ -30,9 +31,16 @@ export const RE_MATCH = /(^|\.\.\.|(?:\bcase|\?)\s+|[^\w$/)]|\bextends\s+)([\w$]
 // eslint-disable-next-line regexp/no-super-linear-backtracking
 const RE_REGEX = /\/\S*?(?<!\\)(?<!\[[^\]]*)\/[gimsuy]*/g
 
-export function stripCommentsAndStrings(code: string, options?: StripLiteralOptions) {
-  return stripLiteral(code, options)
+export function stripCommentsAndStrings(code: string, options?: StripLiteralOptions, jsx = false) {
+  return stripLiteral(jsx ? stripJsxSlashes(code) : code, options)
     .replace(RE_REGEX, 'new RegExp("")')
+}
+
+function stripJsxSlashes(code: string) {
+  let result = ''
+  for (const token of jsTokens(code, { jsx: true }))
+    result += token.type === 'JSXPunctuator' && token.value === '/' ? ' ' : token.value
+  return result
 }
 
 /**

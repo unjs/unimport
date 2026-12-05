@@ -14,6 +14,6 @@ export async function detectImports(
     case 'oxc':
       return import('./detect-oxc').then(r => r.detectImportsOxc(code, ctx, options, id))
     default:
-      return detectImportsRegex(code, ctx, options)
+      return detectImportsRegex(code, ctx, options, id)
   }
 }

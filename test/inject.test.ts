@@ -308,6 +308,17 @@ console.log(fooBar())
       `)
   })
 
+  it('jsx closing tags do not hide identifiers', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'format', from: 'date-fns' }],
+    })
+    expect((await injectImports('export const Item = () => <ul><li>a</li><li>{format(d)}</li></ul>', 'Item.tsx')).code)
+      .toMatchInlineSnapshot(`
+        "import { format } from 'date-fns';
+        export const Item = () => <ul><li>a</li><li>{format(d)}</li></ul>"
+      `)
+  })
+
   it('injection at end with regex', async () => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'fooBar', from: 'test-id' }],

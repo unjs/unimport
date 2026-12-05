@@ -163,6 +163,9 @@ catalogs:
     estree-walker:
       specifier: ^3.0.3
       version: 3.0.3
+    js-tokens:
+      specifier: ^10.0.0
+      version: 10.0.0
     local-pkg:
       specifier: ^1.2.1
       version: 1.2.1
@@ -226,6 +229,9 @@ importers:
       estree-walker:
         specifier: catalog:prod
         version: 3.0.3
+      js-tokens:
+        specifier: catalog:prod
+        version: 10.0.0
       local-pkg:
         specifier: catalog:prod
         version: 1.2.1

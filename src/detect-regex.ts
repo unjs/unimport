@@ -9,6 +9,7 @@ export async function detectImportsRegex(
   code: string | MagicString,
   ctx: UnimportContext,
   options?: InjectImportsOptions,
+  id?: string,
 ): Promise<DetectImportResult> {
   const s = getMagicString(code)
   // Strip comments so we don't match on them
@@ -22,6 +23,7 @@ export async function detectImportsRegex(
           fillChar: '-',
         }
       : undefined,
+    !!id && /\.[jt]sx(?:\?|$)/.test(id),
   )
   const syntax = detectSyntax(strippedCode)
   const isCJSContext = syntax.hasCJS && !syntax.hasESM
