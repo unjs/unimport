@@ -53,6 +53,7 @@
   "dependencies": {
     "escape-string-regexp": "catalog:prod",
     "estree-walker": "catalog:prod",
+    "js-tokens": "catalog:prod",
     "local-pkg": "catalog:prod",
     "magic-string": "catalog:prod",
     "mlly": "catalog:prod",
