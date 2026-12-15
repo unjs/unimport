@@ -1,4 +1,5 @@
 import type { Addon, Import } from '../types'
+import { formatDeclarationItems } from '../dts'
 import { stringifyImports } from '../utils'
 
 const RE_CONTEXT = /\b_ctx\.([$\w]+)\b/g
@@ -65,17 +66,19 @@ export function vueTemplateAddon(): Addon {
     },
     async declaration(dts, options) {
       const imports = await this.getImports()
-      const items = imports
+      const entries = imports
+        .filter(i => !i.type && !i.dtsDisabled)
         .map((i) => {
-          if (i.type || i.dtsDisabled)
-            return ''
           const from = options?.resolvePath?.(i) || i.from
-          return `readonly ${i.as}: UnwrapRef<typeof import('${from}')${i.name !== '*' ? `['${i.name}']` : ''}>`
+          return {
+            from,
+            as: String(i.as ?? i.name),
+            line: `readonly ${i.as}: UnwrapRef<typeof import('${from}')${i.name !== '*' ? `['${i.name}']` : ''}>`,
+          }
         })
-        .filter(Boolean)
-        .sort()
 
-      const extendItems = items.map(i => `    ${i}`).join('\n')
+      const items = formatDeclarationItems(entries, options?.groupBySource)
+      const extendItems = items.map(i => i ? `    ${i}` : '').join('\n')
       return `${dts}
 // for vue template auto import
 import { UnwrapRef } from 'vue'

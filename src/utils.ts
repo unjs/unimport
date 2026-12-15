@@ -3,6 +3,7 @@ import type { Import, InlinePreset, MagicStringResult, PathFromResolver, ToExpor
 import MagicString from 'magic-string'
 import { findStaticImports, parseStaticImport, resolvePathSync } from 'mlly'
 import { isAbsolute, relative } from 'pathe'
+import { formatDeclarationItems } from './dts'
 import { stripCommentsAndStrings } from './regexp'
 
 export function defineUnimportPreset(preset: InlinePreset): InlinePreset {
@@ -237,21 +238,25 @@ export function stripFileExtension(path: string) {
 }
 
 export function toTypeDeclarationItems(imports: Import[], options?: TypeDeclarationOptions) {
-  return imports
-    .map((i) => {
-      const from = options?.resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
-      let typeDef = ''
-      if (i.with)
-        typeDef += `import('${from}', { with: ${stringifyWith(i.with)} })`
-      else
-        typeDef += `import('${from}')`
+  const entries = imports.map((i) => {
+    const from = options?.resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
+    let typeDef = ''
+    if (i.with)
+      typeDef += `import('${from}', { with: ${stringifyWith(i.with)} })`
+    else
+      typeDef += `import('${from}')`
 
-      if (i.name !== '*' && i.name !== '=')
-        typeDef += RE_IDENTIFIER.test(i.name) ? `.${i.name}` : `['${i.name}']`
+    if (i.name !== '*' && i.name !== '=')
+      typeDef += RE_IDENTIFIER.test(i.name) ? `.${i.name}` : `['${i.name}']`
 
-      return `const ${i.as}: typeof ${typeDef}`
-    })
-    .sort()
+    return {
+      from,
+      as: String(i.as ?? i.name),
+      line: `const ${i.as}: typeof ${typeDef}`,
+    }
+  })
+
+  return formatDeclarationItems(entries, options?.groupBySource)
 }
 
 export function toTypeDeclarationFile(imports: Import[], options?: TypeDeclarationOptions) {
@@ -264,7 +269,7 @@ export function toTypeDeclarationFile(imports: Import[], options?: TypeDeclarati
   if (exportHelper)
     declaration += 'export {}\n'
 
-  declaration += `declare global {\n${items.map(i => `  ${i}`).join('\n')}\n}`
+  declaration += `declare global {\n${items.map(i => i ? `  ${i}` : '').join('\n')}\n}`
   return declaration
 }
 

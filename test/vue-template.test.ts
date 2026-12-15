@@ -86,6 +86,113 @@ describe('vue-template', () => {
     `)
   })
 
+  it('dts with groupBySource', async () => {
+    const groupedCtx = createUnimport({
+      imports: [
+        { name: 'ref2', from: 'vue', as: 'ref2' },
+        { name: 'ref', from: 'vue', as: 'ref' },
+        { name: 'computed', from: 'vue', as: 'computed' },
+        { name: 'Ref', from: 'vue', as: 'Ref', type: true },
+        { name: 'foo', from: 'foo', as: 'foo' },
+        { name: '*', from: 'three', as: 'THREE' },
+        { name: 'hidden', from: 'disabled-pkg', as: 'hidden', dtsDisabled: true },
+      ],
+      addons: {
+        vueTemplate: true,
+      },
+    })
+
+    const defaultDts = await groupedCtx.generateTypeDeclarations()
+    expect(await groupedCtx.generateTypeDeclarations({ groupBySource: false })).toBe(defaultDts)
+
+    expect(await groupedCtx.generateTypeDeclarations({ groupBySource: true })).toMatchInlineSnapshot(`
+      "export {}
+      declare global {
+        // foo
+        const foo: typeof import('foo').foo
+
+        // three
+        const THREE: typeof import('three')
+
+        // vue
+        const computed: typeof import('vue').computed
+        const ref: typeof import('vue').ref
+        const ref2: typeof import('vue').ref2
+      }
+      // for type re-export
+      declare global {
+        // @ts-ignore
+        export type { Ref } from 'vue'
+        // @ts-ignore
+        import('vue')
+      }
+      // for vue template auto import
+      import { UnwrapRef } from 'vue'
+      declare module 'vue' {
+        interface ComponentCustomProperties {
+          // foo
+          readonly foo: UnwrapRef<typeof import('foo')['foo']>
+
+          // three
+          readonly THREE: UnwrapRef<typeof import('three')>
+
+          // vue
+          readonly computed: UnwrapRef<typeof import('vue')['computed']>
+          readonly ref: UnwrapRef<typeof import('vue')['ref']>
+          readonly ref2: UnwrapRef<typeof import('vue')['ref2']>
+        }
+      }"
+    `)
+  })
+
+  it('dts with groupBySource and resolvePath', async () => {
+    const groupedCtx = createUnimport({
+      imports: [
+        { name: 'useB', from: '/project/src/composables/b.ts', as: 'useB' },
+        { name: 'useA', from: '/project/src/composables/a.ts', as: 'useA' },
+        { name: 'ref', from: 'vue', as: 'ref' },
+      ],
+      addons: {
+        vueTemplate: true,
+      },
+    })
+
+    const dts = await groupedCtx.generateTypeDeclarations({
+      groupBySource: true,
+      resolvePath: i => i.from.startsWith('/project/src/')
+        ? i.from.replace('/project/src/', './').replace(/\.ts$/, '')
+        : undefined,
+    })
+
+    expect(dts).toMatchInlineSnapshot(`
+      "export {}
+      declare global {
+        // ./composables/a
+        const useA: typeof import('./composables/a').useA
+
+        // ./composables/b
+        const useB: typeof import('./composables/b').useB
+
+        // vue
+        const ref: typeof import('vue').ref
+      }
+      // for vue template auto import
+      import { UnwrapRef } from 'vue'
+      declare module 'vue' {
+        interface ComponentCustomProperties {
+          // ./composables/a
+          readonly useA: UnwrapRef<typeof import('./composables/a')['useA']>
+
+          // ./composables/b
+          readonly useB: UnwrapRef<typeof import('./composables/b')['useB']>
+
+          // vue
+          readonly ref: UnwrapRef<typeof import('vue')['ref']>
+        }
+      }"
+    `)
+  })
+
   it('skip non-targets', async () => {
     const input = 'ctx.multiplier'
     expect((await ctx.injectImports(input, 'a.vue')).code.toString())
