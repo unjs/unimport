@@ -1,6 +1,6 @@
 import type { Import, UnimportOptions } from '../src'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join, relative } from 'pathe'
+import { join, normalize, relative } from 'pathe'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createUnimport } from '../src'
 import { getNativeInject } from '../src/native-inject'
@@ -86,7 +86,7 @@ describe('unplugin nativeInject with Rolldown', () => {
 
   beforeAll(async () => {
     // inside the project, so the relative `exclude` glob below has no `..`
-    dir = await mkdtemp(join(__dirname, '.tmp-native-inject-'))
+    dir = normalize(await mkdtemp(join(__dirname, '.tmp-native-inject-')))
     const files: Record<string, string> = {
       'utils.ts': `export function helper() { return 'helper' }\nexport default function greet() { return 'hi' }\n`,
       'ns.ts': `export const value = 1\n`,
@@ -148,7 +148,7 @@ describe('unplugin nativeInject with Rolldown', () => {
           { name: '*', as: 'ns', from: join(dir, 'ns.ts') },
           { name: '=', as: 'nsAll', from: join(dir, 'ns.ts') },
         ],
-        debugLog: msg => logs.push(msg.replace(dir, '<dir>')),
+        debugLog: msg => logs.push(msg.replaceAll('\\', '/').replace(dir, '<dir>')),
       })],
     })
     const { output } = await bundle.generate({ format: 'esm' })
