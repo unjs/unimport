@@ -331,6 +331,7 @@ export function toTypeReExports(imports: Import[], options?: TypeDeclarationOpti
     if (strings.length) {
       strings.push(
         // This is a workaround for a TypeScript issue where type-only re-exports are not properly initialized.
+        '// @ts-ignore',
         `import('${from}')`,
       )
     }

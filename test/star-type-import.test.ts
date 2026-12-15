@@ -54,6 +54,7 @@ describe('star type import', () => {
         export type { default as D } from 'foo-lib'
         // @ts-ignore
         export type * as Foo from 'foo-lib'
+        // @ts-ignore
         import('foo-lib')
       }"
     `)
@@ -109,6 +110,7 @@ describe('star type import', () => {
         export type { Baz, Quz as Q } from 'foo-lib'
         // @ts-ignore
         export type * as Foo from 'foo-lib'
+        // @ts-ignore
         import('foo-lib')
       }"
     `)
@@ -134,9 +136,11 @@ describe('star type import', () => {
       declare global {
         // @ts-ignore
         export type * as Foo from 'foo-lib'
+        // @ts-ignore
         import('foo-lib')
         // @ts-ignore
         export type * as Bar from 'bar-lib'
+        // @ts-ignore
         import('bar-lib')
       }"
     `)
@@ -156,6 +160,7 @@ describe('star type import', () => {
       declare global {
         // @ts-ignore
         export type * as Todo from 'todo-lib'
+        // @ts-ignore
         import('todo-lib')
       }"
     `)
