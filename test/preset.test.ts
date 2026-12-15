@@ -138,4 +138,34 @@ describe('preset', () => {
       ]
     `)
   })
+
+  it('solid v1 and v2 built-in presets', async () => {
+    const solidV1 = await resolveBuiltinPresets(['solid-js', 'solid-app-router'])
+    expect(solidV1).toContainEqual({ as: 'createSignal', from: 'solid-js', name: 'createSignal' })
+    expect(solidV1).toContainEqual({ as: 'createStore', from: 'solid-js/store', name: 'createStore' })
+    expect(solidV1).toContainEqual({ as: 'Dynamic', from: 'solid-js/web', name: 'Dynamic' })
+    expect(solidV1).toContainEqual({ as: 'useNavigate', from: 'solid-app-router', name: 'useNavigate' })
+
+    const solidV2 = await resolveBuiltinPresets(['solid-js/v2'])
+    expect(solidV2).toContainEqual({ as: 'createSignal', from: 'solid-js', name: 'createSignal' })
+    expect(solidV2).toContainEqual({ as: 'createStore', from: 'solid-js', name: 'createStore' })
+    expect(solidV2).toContainEqual({ as: 'createOptimistic', from: 'solid-js', name: 'createOptimistic' })
+    expect(solidV2).toContainEqual({ from: 'solid-js', name: 'Component', type: true })
+
+    const solidWeb = await resolveBuiltinPresets(['@solidjs/web'])
+    expect(solidWeb).toContainEqual({ as: 'Dynamic', from: '@solidjs/web', name: 'Dynamic' })
+    expect(solidWeb).toContainEqual({ as: 'Portal', from: '@solidjs/web', name: 'Portal' })
+    expect(solidWeb).toContainEqual({ as: 'useHead', from: '@solidjs/web', name: 'useHead' })
+    expect(solidWeb).toContainEqual({ from: '@solidjs/web', name: 'JSX', type: true })
+
+    const solidRouter = await resolveBuiltinPresets(['@solidjs/router'])
+    expect(solidRouter).toContainEqual({ as: 'useNavigate', from: '@solidjs/router', name: 'useNavigate' })
+    expect(solidRouter).toContainEqual({ as: 'query', from: '@solidjs/router', name: 'query' })
+    expect(solidRouter).toContainEqual({ from: '@solidjs/router', name: 'RouteDefinition', type: true })
+    expect(solidRouter.some(i => i.name === 'createRouter')).toBe(false)
+
+    const solidMeta = await resolveBuiltinPresets(['@solidjs/meta'])
+    expect(solidMeta).toContainEqual({ as: 'Title', from: '@solidjs/meta', name: 'Title' })
+    expect(solidMeta).toContainEqual({ as: 'Meta', from: '@solidjs/meta', name: 'Meta' })
+  })
 })

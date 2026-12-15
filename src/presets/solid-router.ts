@@ -1,12 +1,10 @@
 import { defineUnimportPreset } from '../utils'
 
-export const solidRouter = defineUnimportPreset({
+export default defineUnimportPreset({
   from: '@solidjs/router',
   imports: [
-    // router factory
-    'createRouter',
+    // route definition & preloading
     'defineRoute',
-    'defineRoutes',
     'eagerPreload',
     'intentPreload',
     'pendingLinks',
@@ -35,39 +33,11 @@ export const solidRouter = defineUnimportPreset({
     'revalidate',
     'useSubmissions',
 
-    // history adapters
-    'browserHistory',
-    'hashHistory',
-    'memoryHistory',
-
     // types
     ...[
-      // history adapters
-      'MemoryHistoryAdapter',
-      'RouterHistory',
-
-      // location
-      'Location',
       'NavigateOptions',
       'RouteDefinition',
       'RouteProps',
-      'RouterInstance',
     ].map(name => ({ name, type: true })),
-  ],
-})
-
-export const solidRouterFS = defineUnimportPreset({
-  from: '@solidjs/router/fs',
-  imports: [
-    'defineFileRoute',
-    'fileRoutes',
-  ],
-})
-
-export const solidRouterServer = defineUnimportPreset({
-  from: '@solidjs/router/server',
-  imports: [
-    'createFlightDataCollector',
-    { name: 'FlightDataCollectorOptions', type: true },
   ],
 })
