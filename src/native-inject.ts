@@ -1,7 +1,12 @@
-import type { NativeInject, UnimportContext } from './types'
+import type { UnimportContext } from './types'
 import escapeRE from 'escape-string-regexp'
 import { VUE_DIRECTIVES_NAME } from './addons/vue-directives'
 import { VUE_TEMPLATE_NAME } from './addons/vue-template'
+
+export interface NativeInject {
+  inject: Record<string, string | [string, string]>
+  transformFilter?: RegExp
+}
 
 /**
  * Builds the values for Rolldown's `injectPlugin` from the auto-imports.
