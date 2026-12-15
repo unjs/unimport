@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import type { Program } from 'estree'
+import { parseSync as parseWithOxc, rawTransferSupported } from 'oxc-parser'
+import { parseSync as parseWithRolldown } from 'rolldown/utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUnimport } from '../src'
+import { traveseScopes } from '../src/detect-estree'
 
 describe('detect-oxc', () => {
   const ctx = createUnimport({
@@ -173,5 +177,336 @@ describe('detect-oxc', () => {
       )
       expect(continuationResult.code).toBe('import { ref as myRef } from \'vue\';\n\nconsole.log(myRef(1))')
     }
+  })
+
+  it('produces identical scope traversal across raw transfer, JSON oxc-parser, and rolldown/utils', () => {
+    const samples: Array<{ id: string, code: string }> = [
+      {
+        id: '/x/composable.ts',
+        code: `
+          import { dep } from './dep'
+          import type { Ref } from 'vue'
+          export interface State { ref: Ref<number> }
+          export type Alias = Ref<string>
+          export function useCounter(initial: number, { step = defaultStep } = {}) {
+            const count = ref<number>(initial) as unknown as number
+            const doubled = computed(() => count * 2) satisfies number
+            return { count, doubled, dep, step }
+          }
+        `,
+      },
+      {
+        id: '/x/component.tsx',
+        code: `
+          export function App({ title = defaultTitle }: { title?: string }) {
+            const state = ref(0)
+            return (
+              <>
+                <div title={title} onClick={() => track(state)}>
+                  <span>{computed(() => state.value)}</span>
+                </div>
+              </>
+            )
+          }
+        `,
+      },
+      {
+        id: '/x/ts-constructs.ts',
+        code: `
+          enum Kind {
+            A = ref(1),
+          }
+          namespace Helpers {
+            export const val = defineEventHandler(() => 1)
+          }
+          class Service extends Base {
+            [computedKey] = initialVal
+            constructor(public x = ref(2)) {
+              super()
+            }
+          }
+        `,
+      },
+    ]
+
+    for (const sample of samples) {
+      const jsonAst = parseWithOxc(sample.id, sample.code, { sourceType: 'module' }).program as Program
+      const rolldownAst = parseWithRolldown(sample.id, sample.code, { sourceType: 'module' }).program as Program
+      const jsonScopes = traveseScopes(jsonAst)
+      const rolldownScopes = traveseScopes(rolldownAst)
+
+      expect([...jsonScopes.unmatched].sort()).toEqual([...rolldownScopes.unmatched].sort())
+      expect(jsonScopes.scopes.map(s => ({
+        declarations: [...s.declarations].sort(),
+        references: [...s.references].sort(),
+      }))).toEqual(rolldownScopes.scopes.map(s => ({
+        declarations: [...s.declarations].sort(),
+        references: [...s.references].sort(),
+      })))
+
+      if (rawTransferSupported()) {
+        const rawAst = parseWithOxc(sample.id, sample.code, {
+          sourceType: 'module',
+          experimentalRawTransfer: true,
+        } as any).program as Program
+        const rawScopes = traveseScopes(rawAst)
+
+        expect([...rawScopes.unmatched].sort()).toEqual([...jsonScopes.unmatched].sort())
+        expect(rawScopes.scopes.map(s => ({
+          declarations: [...s.declarations].sort(),
+          references: [...s.references].sort(),
+        }))).toEqual(jsonScopes.scopes.map(s => ({
+          declarations: [...s.declarations].sort(),
+          references: [...s.references].sort(),
+        })))
+      }
+    }
+  })
+
+  it('handles JSX/TSX and TypeScript value vs type-only positions', async () => {
+    const tsxCtx = createUnimport({
+      parser: 'oxc',
+      imports: [
+        { name: 'ref', from: 'vue' },
+        { name: 'computed', from: 'vue' },
+        { name: 'defineEventHandler', from: 'h3' },
+      ],
+    })
+
+    // Type-only positions should not inject value imports
+    const typeOnlyCode = `
+      interface Box { ref: string; computed: number }
+      type Handler = defineEventHandler
+      const x = 1 as unknown as Box
+      export type { Box, Handler }
+      export { x }
+    `
+    const typeOnlyRes = await tsxCtx.injectImports(typeOnlyCode, '/x/types.ts')
+    expect(typeOnlyRes.imports).toEqual([])
+    expect(typeOnlyRes.code).toBe(typeOnlyCode)
+
+    // Value positions inside TSX & TS expressions should inject imports
+    const tsxCode = `
+      export const View = ({ fallback = ref(0) }: { fallback?: unknown }) => (
+        <>
+          <div data-val={computed(() => fallback)}>{fallback}</div>
+        </>
+      )
+    `
+    const tsxRes = await tsxCtx.injectImports(tsxCode, '/x/view.tsx')
+    expect(tsxRes.imports.map(i => i.name).sort()).toEqual(['computed', 'ref'])
+  })
+
+  it('respects nested scope shadowing across blocks, params, catch, and defaults', async () => {
+    const shadowCtx = createUnimport({
+      parser: 'oxc',
+      imports: [
+        { name: 'ref', from: 'vue' },
+        { name: 'computed', from: 'vue' },
+      ],
+    })
+
+    const code = `
+      const shadowFn = (ref: number) => ref + 1
+      {
+        const computed = 42
+        console.log(computed)
+      }
+      try {
+        console.log(shadowFn(1))
+      }
+      catch (ref) {
+        console.log(ref)
+      }
+    `
+    const res = await shadowCtx.injectImports(code, '/x/shadow-all.ts')
+    expect(res.imports).toEqual([])
+
+    // Default value expression in destructuring / params still sees outer ref
+    const defaultCode = `
+      export function f(x = ref(0)) {
+        const { y = computed(() => x) } = {}
+        return y
+      }
+    `
+    const defaultRes = await shadowCtx.injectImports(defaultCode, '/x/defaults.ts')
+    expect(defaultRes.imports.map(i => i.name).sort()).toEqual(['computed', 'ref'])
+  })
+
+  it('supports traveseScopes with additionalWalk callbacks', () => {
+    const ast = parseWithOxc('/x/walk.ts', `
+      import { a } from './a'
+      const b = ref(a)
+      console.log(b)
+    `, { sourceType: 'module' }).program as Program
+
+    const visitedTypes: string[] = []
+    const leftTypes: string[] = []
+    const { unmatched } = traveseScopes(ast, {
+      enter(node) {
+        if (node.type === 'ImportDeclaration' || node.type === 'CallExpression')
+          visitedTypes.push(node.type)
+      },
+      leave(node) {
+        if (node.type === 'CallExpression')
+          leftTypes.push(node.type)
+      },
+    })
+
+    expect(visitedTypes).toEqual(['ImportDeclaration', 'CallExpression', 'CallExpression'])
+    expect(leftTypes).toEqual(['CallExpression', 'CallExpression'])
+    expect([...unmatched].sort()).toEqual(['console', 'ref'])
+  })
+})
+
+describe('detect-oxc loader and fallbacks', () => {
+  afterEach(() => {
+    vi.doUnmock('local-pkg')
+    vi.resetModules()
+  })
+
+  it('prefers oxc-parser with experimentalRawTransfer when supported', async () => {
+    vi.resetModules()
+    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
+      resolveModule: () => undefined,
+      importModule: async (id: string) => {
+        if (id === 'oxc-parser') {
+          return {
+            rawTransferSupported: () => true,
+            parseSync: (filename: string, code: string, options?: any) => {
+              parseCalls.push(options)
+              return parseWithOxc(filename, code, { sourceType: 'module' })
+            },
+          }
+        }
+        throw new Error(`unexpected import: ${id}`)
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts?v=1')
+    expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(parseCalls).toEqual([{ sourceType: 'module', experimentalRawTransfer: true }])
+  })
+
+  it('skips experimentalRawTransfer when rawTransferSupported is absent or false', async () => {
+    vi.resetModules()
+    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser',
+      resolveModule: () => undefined,
+      importModule: async () => ({
+        // Simulates older oxc-parser without rawTransferSupported
+        parseSync: (filename: string, code: string, options?: any) => {
+          parseCalls.push(options)
+          return parseWithOxc(filename, code, { sourceType: 'module' })
+        },
+      }),
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/legacy.ts')
+    expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(parseCalls).toEqual([{ sourceType: 'module' }])
+  })
+
+  it('falls back to standard parseSync and disables raw transfer on RangeError', async () => {
+    vi.resetModules()
+    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser',
+      resolveModule: () => undefined,
+      importModule: async () => ({
+        rawTransferSupported: () => true,
+        parseSync: (filename: string, code: string, options?: any) => {
+          parseCalls.push(options)
+          if (options?.experimentalRawTransfer)
+            throw new RangeError('Array buffer allocation failed')
+          return parseWithOxc(filename, code, { sourceType: 'module' })
+        },
+      }),
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    const first = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/win1.ts')
+    const second = await detectImportsOxc('const y = ref(2)', ctx, undefined, '/x/win2.ts')
+    expect(first.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(second.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(parseCalls).toEqual([
+      { sourceType: 'module', experimentalRawTransfer: true },
+      { sourceType: 'module' },
+      { sourceType: 'module' },
+    ])
+  })
+
+  it('falls back to rolldown/utils when oxc-parser is not installed', async () => {
+    vi.resetModules()
+    let importedId: string | undefined
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'rolldown',
+      resolveModule: () => undefined,
+      importModule: async (id: string) => {
+        importedId = id
+        return { parseSync: parseWithRolldown }
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'defineEventHandler', from: 'h3' }],
+    }).getInternalContext()
+
+    const result = await detectImportsOxc(
+      'export default defineEventHandler(() => 1 as number)',
+      ctx,
+      undefined,
+      '/x/fallback.ts',
+    )
+    expect(importedId).toBe('rolldown/utils')
+    expect(result.matchedImports.map(i => i.name)).toEqual(['defineEventHandler'])
+  })
+
+  it('throws a clear error when neither oxc-parser nor rolldown is installed', async () => {
+    vi.resetModules()
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: () => false,
+      resolveModule: () => undefined,
+      importModule: async () => {
+        throw new Error('should not import')
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    await expect(detectImportsOxc('ref(1)', ctx, undefined, '/x/missing.ts'))
+      .rejects
+      .toThrow('[unimport] the `oxc` parser requires either `rolldown` or `oxc-parser` to be installed.')
   })
 })
