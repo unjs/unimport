@@ -347,24 +347,48 @@ function doWork(items) {
       `)
   })
 
-  it('does not treat a member call followed by a bare block as a function body', async () => {
+  it('does not treat calls followed by a bare block as a function body', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    for (const call of ['console.log()', 'foo()', 'foo()()', 'obj[\'log\']()', '(foo)()']) {
+      const code = `${call}\n{ var ref = 1 }\nconsole.log(ref)`
+      expect((await injectImports(code)).code).toBe(code)
+    }
+  })
+
+  it('recognizes object and class methods as function bodies for var scoping', async () => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'ref', from: 'vue' }],
     })
 
     expect((await injectImports(`
-console.log()
-{ var ref = 1 }
-console.log(ref)
+const state = ref(0)
+class Worker {
+  run() {
+    if (true) {
+      var ref = 1
+    }
+    return ref
+  }
+}
     `.trim())).code)
       .toMatchInlineSnapshot(`
-        "console.log()
-        { var ref = 1 }
-        console.log(ref)"
+        "import { ref } from 'vue';
+        const state = ref(0)
+        class Worker {
+          run() {
+            if (true) {
+              var ref = 1
+            }
+            return ref
+          }
+        }"
       `)
   })
 
-  it('hoists block function declarations in sloppy CommonJS modules', async () => {
+  it('hoists block function declarations in CommonJS modules', async () => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'ref', from: 'vue' }],
     })
@@ -377,23 +401,62 @@ module.exports = ref()
         "if (true) { function ref() { return 1 } }
         module.exports = ref()"
       `)
+
+    expect((await injectImports(`
+if (true) {
+  const x = 1
+  function ref() { return x }
+}
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "if (true) {
+          const x = 1
+          function ref() { return x }
+        }
+        module.exports = ref()"
+      `)
   })
 
-  it('keeps block-scoped function declarations in strict CommonJS modules', async () => {
+  it('does not hoist async functions or named function expressions out of blocks in CommonJS', async () => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'ref', from: 'vue' }],
     })
 
     expect((await injectImports(`
-'use strict'
-if (true) { function ref() { return 1 } }
+if (true) { async function ref() { return 1 } }
 module.exports = ref()
     `.trim())).code)
       .toMatchInlineSnapshot(`
         "const { ref } = require('vue');
-        'use strict'
-        if (true) { function ref() { return 1 } }
+        if (true) { async function ref() { return 1 } }
         module.exports = ref()"
+      `)
+
+    expect((await injectImports(`
+if (true) { const fn = function ref() { return 1 } }
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "const { ref } = require('vue');
+        if (true) { const fn = function ref() { return 1 } }
+        module.exports = ref()"
+      `)
+  })
+
+  it('keeps block-scoped function declarations in ESM modules', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+if (true) { function ref() { return 1 } }
+export default ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        if (true) { function ref() { return 1 } }
+        export default ref()"
       `)
   })
 
