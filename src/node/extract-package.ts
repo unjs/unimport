@@ -6,6 +6,7 @@ import { dirname, join } from 'pathe'
 import { readPackageJSON, resolvePackageJSON } from 'pkg-types'
 
 const CACHE_PATH = /* #__PURE__ */ join(os.tmpdir(), 'unimport')
+const RESOLVE_EXTENSIONS = ['.mjs', '.cjs', '.js', '.mts', '.cts', '.ts', '.tsx', '.jsx', '.json']
 let CACHE_WRITEABLE: boolean | undefined
 
 export async function resolvePackagePreset(preset: PackagePreset): Promise<Import[]> {
@@ -51,7 +52,10 @@ async function extractExports(name: string, url?: string, cache = true) {
   if (useCache && existsSync(cachePath))
     return JSON.parse(await fsp.readFile(cachePath, 'utf-8'))
 
-  const scanned = await resolveModuleExportNames(name, { url })
+  const scanned = await resolveModuleExportNames(name, {
+    url,
+    extensions: RESOLVE_EXTENSIONS,
+  })
   /* c8 ignore next 4 */
   if (useCache) {
     await fsp.mkdir(dirname(cachePath), { recursive: true })
