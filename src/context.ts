@@ -44,7 +44,7 @@ export function createUnimport(opts: Partial<UnimportOptions>): Unimport {
   }
 
   async function scanImportsFromFile(filepath: string, includeTypes = true) {
-    const additions = await scanExports(filepath, includeTypes)
+    const additions = await scanExports(filepath, includeTypes, undefined, ctx.options.dirsScanOptions)
     await ctx.modifyDynamicImports(imports => imports.filter(i => i.from !== filepath).concat(additions))
     return additions
   }

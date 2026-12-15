@@ -1,3 +1,4 @@
+import ts from 'typescript'
 import { expect, it } from 'vitest'
 import { createUnimport } from '../src'
 
@@ -107,24 +108,31 @@ it('dts', async () => {
       declare global {
         // @ts-ignore
         export type { Ref, ComputedRef } from 'vue'
+        // @ts-ignore
         import('vue')
         // @ts-ignore
         export type { JQuery } from 'jquery'
+        // @ts-ignore
         import('jquery')
         // @ts-ignore
         export type { PascalCased } from '<root>/playground/composables/PascalCased'
+        // @ts-ignore
         import('<root>/playground/composables/PascalCased')
         // @ts-ignore
         export type { CustomEnum, CustomType1, CustomInterface1 } from '<root>/playground/composables/index'
+        // @ts-ignore
         import('<root>/playground/composables/index')
         // @ts-ignore
         export type { CustomType2 } from '<root>/playground/composables/nested/bar/sub/index'
+        // @ts-ignore
         import('<root>/playground/composables/nested/bar/sub/index')
         // @ts-ignore
         export type { CustomType3 } from '<root>/playground/composables/nested/index'
+        // @ts-ignore
         import('<root>/playground/composables/nested/index')
         // @ts-ignore
         export type { vanillaTypeOnlyFunction, VanillaInterface, VanillaInterfaceAlias } from '<root>/playground/composables/vanilla.d'
+        // @ts-ignore
         import('<root>/playground/composables/vanilla.d')
       }"
     `)
@@ -177,6 +185,7 @@ it('should dedupe duplicate type re-exports for class/enum declarations', async 
     declare global {
       // @ts-ignore
       export type { Foo } from 'module'
+      // @ts-ignore
       import('module')
     }"
   `)
@@ -205,7 +214,67 @@ it('should generate value and type declarations for complementary imports', asyn
     declare global {
       // @ts-ignore
       export type { Test } from 'module'
+      // @ts-ignore
       import('module')
     }"
   `)
+})
+
+it('should produce no diagnostics when typechecked with skipLibCheck disabled', async () => {
+  const { generateTypeDeclarations, init } = createUnimport({
+    imports: [
+      { name: 'Foo', from: './virtual-types', type: true },
+      { name: '*', as: 'VirtualTypes', from: './virtual-types', type: true },
+    ],
+  })
+
+  await init()
+
+  const dts = await generateTypeDeclarations()
+  const options: ts.CompilerOptions = {
+    noEmit: true,
+    skipLibCheck: false,
+    strict: true,
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    lib: ['lib.es5.d.ts', 'lib.es2015.promise.d.ts'],
+    types: [],
+  }
+  const baseHost = ts.createCompilerHost(options)
+  const normalize = (p: string) => baseHost.getCanonicalFileName(p.replace(/\\/g, '/'))
+  const dir = baseHost.getCurrentDirectory().replace(/\\/g, '/')
+  const dtsFile = `${dir}/virtual-imports.d.ts`
+  const consumerFile = `${dir}/virtual-consumer.ts`
+  const files = new Map([
+    [normalize(`${dir}/virtual-types.ts`), 'export interface Foo { bar: string }\nexport type Bar = number\n'],
+    [normalize(dtsFile), dts],
+    [
+      normalize(consumerFile),
+      [
+        'export const a: Foo = { bar: "ok" }',
+        '// @ts-expect-error Foo.bar is string',
+        'export const badA: Foo = { bar: 1 }',
+        'export const b: VirtualTypes.Bar = 1',
+        '// @ts-expect-error VirtualTypes.Bar is number',
+        'export const badB: VirtualTypes.Bar = "no"',
+      ].join('\n'),
+    ],
+  ])
+  const host: ts.CompilerHost = {
+    ...baseHost,
+    fileExists: f => files.has(normalize(f)) || baseHost.fileExists(f),
+    readFile: f => files.get(normalize(f)) ?? baseHost.readFile(f),
+    getSourceFile: (f, lv, onErr, create) => {
+      const content = files.get(normalize(f))
+      return content !== undefined
+        ? ts.createSourceFile(f, content, lv)
+        : baseHost.getSourceFile(f, lv, onErr, create)
+    },
+  }
+  const program = ts.createProgram([dtsFile, consumerFile], options, host)
+  const diagnostics = ts.getPreEmitDiagnostics(program)
+    .map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+
+  expect(diagnostics).toEqual([])
 })

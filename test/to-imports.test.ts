@@ -137,9 +137,11 @@ describe('toTypeReExports', () => {
       declare global {
         // @ts-ignore
         export type { fooBar } from './foo/bar.js'
+        // @ts-ignore
         import('./foo/bar.js')
         // @ts-ignore
         export type { fooBar } from './foo/baz.mjs'
+        // @ts-ignore
         import('./foo/baz.mjs')
       }"
     `)
@@ -154,9 +156,11 @@ describe('toTypeReExports', () => {
       declare global {
         // @ts-ignore
         export type { Foo } from './foo/bar.portable'
+        // @ts-ignore
         import('./foo/bar.portable')
         // @ts-ignore
         export type { Baz } from './foo/baz.d'
+        // @ts-ignore
         import('./foo/baz.d')
       }"
     `)
