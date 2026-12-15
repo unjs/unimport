@@ -346,6 +346,12 @@ export interface TypeDeclarationOptions {
    * @default true
    */
   typeReExports?: boolean
+  /**
+   * Group generated declaration items by their resolved source module path
+   *
+   * @default false
+   */
+  groupBySource?: boolean
 }
 
 export interface InjectImportsOptions {

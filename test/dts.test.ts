@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { expect, it } from 'vitest'
-import { createUnimport } from '../src'
+import { createUnimport, toTypeDeclarationItems } from '../src'
 
 it('dts', async () => {
   const cwd = process.cwd().replace(/\\/g, '/')
@@ -355,4 +355,110 @@ it('should produce no diagnostics when typechecked with skipLibCheck disabled', 
     .map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
 
   expect(diagnostics).toEqual([])
+})
+
+it('should group declarations by source when groupBySource is true', async () => {
+  const { generateTypeDeclarations, init } = createUnimport({
+    imports: [
+      { name: 'useState', from: 'react' },
+      { name: 'useEffect', from: 'react' },
+      { name: 'ref2', from: 'vue' },
+      { name: 'ref', from: 'vue' },
+      { name: 'computed', from: 'vue' },
+      { name: 'Ref', from: 'vue', type: true },
+      { name: '*', as: 'THREE', from: 'three' },
+      { name: 'pkg', from: 'pkg/src', typeFrom: 'pkg/dts' },
+      { name: 'OnlyType', from: 'type-only-pkg', type: true },
+      { name: 'hidden', from: 'disabled-pkg', dtsDisabled: true },
+    ],
+  })
+
+  await init()
+
+  const defaultDts = await generateTypeDeclarations()
+  const falseDts = await generateTypeDeclarations({ groupBySource: false })
+  expect(falseDts).toBe(defaultDts)
+
+  const groupedDts = await generateTypeDeclarations({ groupBySource: true })
+  expect(groupedDts).toMatchInlineSnapshot(`
+    "export {}
+    declare global {
+      // pkg/dts
+      const pkg: typeof import('pkg/dts').pkg
+
+      // react
+      const useEffect: typeof import('react').useEffect
+      const useState: typeof import('react').useState
+
+      // three
+      const THREE: typeof import('three')
+
+      // vue
+      const computed: typeof import('vue').computed
+      const ref: typeof import('vue').ref
+      const ref2: typeof import('vue').ref2
+    }
+    // for type re-export
+    declare global {
+      // @ts-ignore
+      export type { Ref } from 'vue'
+      // @ts-ignore
+      import('vue')
+      // @ts-ignore
+      export type { OnlyType } from 'type-only-pkg'
+      // @ts-ignore
+      import('type-only-pkg')
+    }"
+  `)
+})
+
+it('should group declarations by resolved path when resolvePath is provided', async () => {
+  const { generateTypeDeclarations, init } = createUnimport({
+    imports: [
+      { name: 'useB', from: '/project/src/utils/b.ts' },
+      { name: 'useA2', from: '/project/src/utils/a.js' },
+      { name: 'useA1', from: '/project/src/utils/a.ts' },
+      { name: 'ref', from: 'vue' },
+    ],
+  })
+
+  await init()
+
+  const dts = await generateTypeDeclarations({
+    groupBySource: true,
+    resolvePath: i => i.from.startsWith('/project/src/')
+      ? i.from.replace('/project/src/', './').replace(/\.[jt]s$/, '')
+      : undefined,
+  })
+
+  expect(dts).toMatchInlineSnapshot(`
+    "export {}
+    declare global {
+      // ./utils/a
+      const useA1: typeof import('./utils/a').useA1
+      const useA2: typeof import('./utils/a').useA2
+
+      // ./utils/b
+      const useB: typeof import('./utils/b').useB
+
+      // vue
+      const ref: typeof import('vue').ref
+    }"
+  `)
+})
+
+it('should handle empty imports with groupBySource', async () => {
+  expect(toTypeDeclarationItems([], { groupBySource: true })).toEqual([])
+
+  const { generateTypeDeclarations, init } = createUnimport({
+    imports: [
+      { name: 'OnlyType', from: 'type-only', type: true },
+    ],
+  })
+
+  await init()
+
+  expect(await generateTypeDeclarations({ groupBySource: true })).toBe(
+    await generateTypeDeclarations(),
+  )
 })
