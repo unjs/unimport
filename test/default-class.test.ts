@@ -92,4 +92,39 @@ describe('export default class', () => {
     // real error.
     expect(messages).toEqual([])
   })
+
+  it('uses the filename-derived alias when the class name differs from the file name', async () => {
+    const kebabFile = join(dir, 'my-class.ts')
+    await writeFile(kebabFile, 'export default class DifferentName {\n  value = 42\n}\n', 'utf-8')
+
+    const unimport = createUnimport({})
+    await unimport.scanImportsFromFile(kebabFile)
+
+    const result = await unimport.injectImports('new myClass()')
+    expect(result.code).toContain('import myClass from')
+    expect(result.code).not.toContain('DifferentName')
+
+    const dts = await unimport.generateTypeDeclarations({
+      resolvePath: () => './my-class',
+    })
+    expect(dts).toContain(`export type { default as myClass } from './my-class'`)
+    expect(dts).not.toContain('DifferentName')
+  })
+
+  it('handles arbitrary whitespace between export and default', async () => {
+    const wsFile = join(dir, 'WhitespaceClass.ts')
+    await writeFile(wsFile, 'export  default\nclass WhitespaceClass {\n  value = 1\n}\n', 'utf-8')
+
+    const unimport = createUnimport({})
+    await unimport.scanImportsFromFile(wsFile)
+
+    const result = await unimport.injectImports('new WhitespaceClass()')
+    expect(result.code).toContain('import WhitespaceClass from')
+    expect(result.code).not.toMatch(/import\s*\{\s*WhitespaceClass\s*\}/)
+
+    const dts = await unimport.generateTypeDeclarations({
+      resolvePath: () => './WhitespaceClass',
+    })
+    expect(dts).toContain(`export type { default as WhitespaceClass } from './WhitespaceClass'`)
+  })
 })
