@@ -330,4 +330,24 @@ describe('vue-template', () => {
     expect(after.code).toContain('__unimport_bar')
     expect(await localCtx.generateTypeDeclarations()).toContain('readonly bar:')
   })
+
+  it('picks up dynamic imports registered without awaiting', async () => {
+    const localCtx = createUnimport({
+      imports: [
+        { name: 'foo', from: 'foo', as: 'foo' },
+      ],
+      addons: { vueTemplate: true },
+    })
+
+    const input = 'const render = (_ctx) => [_ctx.foo, _ctx.bar]'
+    await localCtx.getImportMap()
+
+    void localCtx.modifyDynamicImports(imports => [
+      ...imports,
+      { name: 'bar', from: 'bar', as: 'bar' },
+    ])
+
+    const result = await localCtx.injectImports(input, 'a.vue', { autoImport: false })
+    expect(result.code).toContain('__unimport_bar')
+  })
 })

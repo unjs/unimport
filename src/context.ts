@@ -255,7 +255,11 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
   }
 
   async function modifyDynamicImports(fn: (imports: Import[]) => Thenable<void | Import[]>) {
-    const result = await fn(ctx.dynamicImports)
+    // Only awaited when needed, so a synchronous update is visible to a read that
+    // follows an un-awaited call.
+    let result = fn(ctx.dynamicImports)
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function')
+      result = await result
     if (Array.isArray(result))
       ctx.dynamicImports = result
     ctx.invalidate()

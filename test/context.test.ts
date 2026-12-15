@@ -22,4 +22,21 @@ describe('context', () => {
       export { default as $ } from 'jquery';"
     `)
   })
+
+  it('reads dynamic imports registered without awaiting', async () => {
+    const unimport = createUnimport({
+      imports: [{ name: 'foo', from: 'foo', as: 'foo' }],
+    })
+
+    await unimport.getImportMap()
+
+    void unimport.modifyDynamicImports(imports => [
+      ...imports,
+      { name: 'bar', from: 'bar', as: 'bar' },
+    ])
+
+    const imports = await unimport.getImports()
+    expect(imports.map(i => i.as)).toContain('bar')
+    expect((await unimport.getImportMap()).has('bar')).toBe(true)
+  })
 })
