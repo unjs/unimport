@@ -25,6 +25,9 @@ export async function detectImportsRegex(
   )
   const syntax = detectSyntax(strippedCode)
   const isCJSContext = syntax.hasCJS && !syntax.hasESM
+  // Sloppy-mode CommonJS scripts hoist block-level function declarations to
+  // the enclosing function/module scope (Annex B), unlike strict mode or ESM.
+  const isSloppyMode = isCJSContext && !/\buse strict\b/.test(original)
   let matchedImports: Import[] = []
 
   const occurrenceMap = new Map<string, number>()
@@ -46,7 +49,7 @@ export async function detectImportsRegex(
         // nested in a block only shadow references inside their scope.
         const range = ruleIndex === 0
           ? undefined
-          : getDeclarationScopeRange(strippedCode, match)
+          : getDeclarationScopeRange(strippedCode, match, isSloppyMode)
         for (const segment of segments) {
           const identifier = segment.replace(RE_IMPORT_AS, '').trim()
           if (!identifier)
@@ -129,9 +132,14 @@ export async function detectImportsRegex(
   }
 }
 
-function getDeclarationScopeRange(code: string, match: RegExpMatchArray): [number, number] | undefined {
+function getDeclarationScopeRange(code: string, match: RegExpMatchArray, isSloppyMode: boolean): [number, number] | undefined {
   // `var` is function-scoped (or module-scoped when not nested in a function).
   if (/^var\b/.test(match[0]))
+    return getEnclosingBlockRange(code, match.index!, i => isFunctionBody(code, i))
+
+  // In sloppy mode, block-level function declarations are hoisted to the
+  // enclosing function/module scope (Annex B.3.3).
+  if (isSloppyMode && /^function\b/.test(match[0]))
     return getEnclosingBlockRange(code, match.index!, i => isFunctionBody(code, i))
 
   return getForLoopDeclarationRange(code, match) ?? getEnclosingBlockRange(code, match.index!)
@@ -185,7 +193,17 @@ function isFunctionBody(code: string, braceIndex: number): boolean {
   if (!/\S/.test(before))
     return false
 
-  return !/\b(?:if|for(?:\s+await)?|while|switch|catch|with)\s*$/.test(before)
+  // Control-flow statements: `if (...) {`, `for (...) {`, ...
+  if (/\b(?:if|for(?:\s+await)?|while|switch|catch|with)\s*$/.test(before))
+    return false
+
+  // A member call followed by a bare block, e.g. `console.log() { ... }`.
+  // The brace starts a block statement, not a function body.
+  const callee = /[\w$]+\s*$/.exec(before)
+  if (callee && /[.?]\s*$/.test(before.slice(0, callee.index)))
+    return false
+
+  return true
 }
 
 function findMatchingCharacterBackwards(code: string, start: number, open: string, close: string) {
