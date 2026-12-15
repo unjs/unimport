@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'pathe'
-import { describe, expect, it } from 'vitest'
-import { dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
+import { describe, expect, it, vi } from 'vitest'
+import { createUnimport, dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
 import { scanExports } from '../src/node/scan-dirs'
 
 describe('scan-dirs', () => {
@@ -285,6 +285,92 @@ describe('scan-dirs', () => {
       expect(imports.map(i => i.name).sort()).toEqual(['localMarker', 'nestedMarker'])
     }
     finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('should handle relative paths, declaration indexes, and non-file directories from resolveId', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unimport-resolve-edge-'))
+    const entryDir = join(root, 'src')
+    const dtsDir = join(root, 'dts-only')
+    const emptyDir = join(root, 'empty-dir')
+    await mkdir(entryDir, { recursive: true })
+    await mkdir(dtsDir, { recursive: true })
+    await mkdir(emptyDir, { recursive: true })
+    await writeFile(join(entryDir, 'index.ts'), [
+      `export * from '#rel'`,
+      `export * from '#dts'`,
+      `export * from '#empty'`,
+    ].join('\n'))
+    await writeFile(join(entryDir, 'target.ts'), `export const relConst = 1\n`)
+    await writeFile(join(dtsDir, 'index.d.ts'), `export interface DtsOnly { ok: boolean }\n`)
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const imports = await scanDirExports([{ glob: join(entryDir, 'index.ts') }], {
+        resolveId: (id) => {
+          if (id === '#rel')
+            return './target'
+          if (id === '#dts')
+            return dtsDir
+          if (id === '#empty')
+            return emptyDir
+        },
+      })
+
+      expect(imports.some(i => i.name === 'relConst')).toBe(true)
+      expect(imports.find(i => i.name === 'DtsOnly')).toMatchObject({ type: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('failed to resolve "#empty"'))
+    }
+    finally {
+      warn.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('should use dirsScanOptions.resolveId in createUnimport without forwarding UnimportOptions.resolveId', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unimport-context-scan-'))
+    const dir = join(root, 'shared')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'index.ts'), `export * from '#shared/item'\n`)
+    await writeFile(join(dir, 'item.ts'), `export const itemValue = 42\n`)
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const injectResolveId = vi.fn((id: string) =>
+        id === '#shared/item' ? join(dir, 'item.ts') : undefined,
+      )
+      const unimportWithoutScanResolver = createUnimport({
+        dirs: [{ glob: join(dir, 'index.ts') }],
+        resolveId: injectResolveId,
+      })
+
+      const fromDirWithout = await unimportWithoutScanResolver.scanImportsFromDir()
+      const fromFileWithout = await unimportWithoutScanResolver.scanImportsFromFile(join(dir, 'index.ts'))
+      expect(fromDirWithout).toEqual([])
+      expect(fromFileWithout).toEqual([])
+      expect(injectResolveId).not.toHaveBeenCalled()
+
+      const scanResolveId = vi.fn((id: string) =>
+        id === '#shared/item' ? join(dir, 'item.ts') : undefined,
+      )
+      const unimportWithScanResolver = createUnimport({
+        dirs: [{ glob: join(dir, 'index.ts') }],
+        resolveId: injectResolveId,
+        dirsScanOptions: {
+          resolveId: scanResolveId,
+        },
+      })
+
+      const fromDir = await unimportWithScanResolver.scanImportsFromDir()
+      const fromFile = await unimportWithScanResolver.scanImportsFromFile(join(dir, 'index.ts'))
+      expect(fromDir.some(i => i.name === 'itemValue')).toBe(true)
+      expect(fromFile.some(i => i.name === 'itemValue')).toBe(true)
+      expect(injectResolveId).not.toHaveBeenCalled()
+      expect(scanResolveId).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      warn.mockRestore()
       await rm(root, { recursive: true, force: true })
     }
   })

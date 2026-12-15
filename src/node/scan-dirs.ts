@@ -1,7 +1,7 @@
 import type { ESMExport } from 'mlly'
 import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
 
-import { existsSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -79,6 +79,13 @@ const FileExtensionLookup = [
   'cjs',
   'js',
   'jsx',
+]
+
+const SubfileExtensionLookup = [
+  ...FileExtensionLookup,
+  'd.mts',
+  'd.cts',
+  'd.ts',
 ]
 
 const FileLookupPatterns = `*.{${FileExtensionLookup.join(',')}}`
@@ -178,15 +185,23 @@ export function dedupeDtsExports(exports: Import[]) {
   })
 }
 
+function isFile(filepath: string) {
+  try {
+    return statSync(filepath).isFile()
+  }
+  catch {
+    return false
+  }
+}
+
 function resolveSubfile(filepath: string): string | undefined {
-  for (const ext of FileExtensionLookup) {
-    if (existsSync(`${filepath}.${ext}`))
+  for (const ext of SubfileExtensionLookup) {
+    if (isFile(`${filepath}.${ext}`))
       return `${filepath}.${ext}`
-    if (existsSync(`${filepath}/index.${ext}`))
+    if (isFile(`${filepath}/index.${ext}`))
       return `${filepath}/index.${ext}`
   }
-  // Keep accepting a path that already points at a file
-  if (existsSync(filepath))
+  if (isFile(filepath))
     return filepath
 }
 
@@ -201,7 +216,7 @@ async function resolveSubfileSpecifier(specifier: string, filepath: string, opti
     try {
       const resolved = await options.resolveId(specifier, filepath)
       if (resolved) {
-        const withExtension = resolveSubfile(normalize(resolved))
+        const withExtension = resolveSubfile(resolve(dirname(filepath), resolved))
         if (withExtension)
           return withExtension
       }
@@ -214,7 +229,7 @@ async function resolveSubfileSpecifier(specifier: string, filepath: string, opti
   //    location rather than from the current working directory.
   try {
     const resolved = normalize(fileURLToPath(await mllyResolve(specifier, { url: pathToFileURL(filepath) })))
-    if (existsSync(resolved))
+    if (isFile(resolved))
       return resolved
   }
   catch {}
