@@ -32,16 +32,21 @@ export async function detectImportsRegex(
   const map = await ctx.getImportMap()
   // Auto import, search for unreferenced usages
   if (options?.autoImport !== false) {
-    // Collect identifiers already defined locally. For-of/for-in loop
-    // declarations with a block body only shadow their own body, so those
-    // are tracked as ranges instead of excluding the identifier outright —
-    // this keeps outer references with the same name intact.
+    // Collect identifiers already defined locally. Declarations nested in a
+    // block (function body, loop body, plain block, ...) only shadow the
+    // references inside that block, so those are tracked as ranges instead of
+    // excluding the identifier outright — this keeps outer references with
+    // the same name intact.
     const excluded = new Set<string>()
     const shadowRanges = new Map<string, [number, number][]>()
-    for (const regex of RE_EXCLUDE) {
+    for (const [ruleIndex, regex] of RE_EXCLUDE.entries()) {
       for (const match of strippedCode.matchAll(regex)) {
         const segments = [...match[1]?.split(RE_SEPARATOR) || [], ...match[2]?.split(RE_SEPARATOR) || []]
-        const range = getForLoopDeclarationRange(strippedCode, match)
+        // `import`/`export` (rule 0) is always module-scoped; other declarations
+        // nested in a block only shadow references inside their scope.
+        const range = ruleIndex === 0
+          ? undefined
+          : getDeclarationScopeRange(strippedCode, match, isCJSContext)
         for (const segment of segments) {
           const identifier = segment.replace(RE_IMPORT_AS, '').trim()
           if (!identifier)
@@ -124,24 +129,118 @@ export async function detectImportsRegex(
   }
 }
 
+function getDeclarationScopeRange(code: string, match: RegExpMatchArray, isCJSContext: boolean): [number, number] | undefined {
+  // `var` is function-scoped (or module-scoped when not nested in a function).
+  // CommonJS modules default to sloppy mode where block-level `function`
+  // declarations hoist to the enclosing function/module scope (Annex B.3.3).
+  if (/^var\b/.test(match[0]) || (isCJSContext && isHoistedCJSFunction(code, match)))
+    return getEnclosingBlockRange(code, match.index!, i => isFunctionBody(code, i))
+
+  return getForLoopDeclarationRange(code, match) ?? getEnclosingBlockRange(code, match.index!)
+}
+
+function isHoistedCJSFunction(code: string, match: RegExpMatchArray): boolean {
+  if (!/^function\b/.test(match[0]))
+    return false
+  const before = code.slice(0, match.index!)
+  // `async function` and named function expressions do not hoist under Annex B.3.3.
+  return !/\basync[ \t]+$/.test(before)
+    && !/(?:[!&(+,=?[|~-]|=>|\b(?:return|throw|yield|await|typeof|void|delete|new))\s*$/.test(before)
+}
+
+function getEnclosingBlockRange(
+  code: string,
+  position: number,
+  predicate?: (braceIndex: number) => boolean,
+): [number, number] | undefined {
+  let depth = 0
+  for (let i = position - 1; i >= 0; i--) {
+    const char = code[i]
+    if (char === '}') {
+      depth++
+    }
+    else if (char === '{') {
+      if (depth === 0) {
+        if (!predicate || predicate(i)) {
+          const end = findMatchingCharacter(code, i, '{', '}')
+          return end === -1 ? undefined : [i, end]
+        }
+      }
+      else {
+        depth--
+      }
+    }
+  }
+  return undefined
+}
+
+function isFunctionBody(code: string, braceIndex: number): boolean {
+  let i = braceIndex - 1
+  while (i >= 0 && /\s/.test(code[i]))
+    i--
+  if (i < 0)
+    return false
+
+  // Arrow function: `=> {`
+  if (code[i] === '>' && code[i - 1] === '=')
+    return true
+
+  if (code[i] !== ')')
+    return false
+
+  const open = findMatchingCharacterBackwards(code, i, '(', ')')
+  if (open === -1)
+    return false
+
+  const before = code.slice(0, open)
+  if (!/\S/.test(before))
+    return false
+
+  // Function declarations and expressions (including Allman-style newlines).
+  if (/(?:^|[^\w$.?])function\s*(?:\*\s*)?(?:[\w$]+\s*)?$/.test(before))
+    return true
+
+  // A call expression followed by a bare block requires a line terminator for ASI
+  // (e.g. `foo()\n{ ... }`, `console.log()\n{ ... }`, `foo()()\n{ ... }`, `obj['a']()\n{ ... }`).
+  if (/[\r\n\u2028\u2029]/.test(code.slice(i + 1, braceIndex)))
+    return false
+
+  // Control-flow statements: `if (...) {`, `for (...) {`, ...
+  if (/\b(?:if|for(?:\s+await)?|while|switch|catch|with)\s*$/.test(before))
+    return false
+
+  // Member calls, chained calls, or `class ... extends foo() {`.
+  if (/\)\s*$/.test(before))
+    return false
+  const callee = /[\w$]+\s*$/.exec(before)
+  if (callee && /(?:[.?]|\bextends)\s*$/.test(before.slice(0, callee.index)))
+    return false
+
+  return true
+}
+
+function findMatchingCharacterBackwards(code: string, start: number, open: string, close: string) {
+  let depth = 0
+  for (let i = start; i >= 0; i--) {
+    if (code[i] === close) {
+      depth++
+    }
+    else if (code[i] === open) {
+      depth--
+      if (depth === 0)
+        return i
+    }
+  }
+  return -1
+}
+
 function getForLoopDeclarationRange(code: string, match: RegExpMatchArray): [number, number] | undefined {
-  if (!/\b(?:of|in)\s*$/.test(match[0]))
-    return
-
-  if (/\bvar\s+/.test(match[0]))
-    return
-
   const declarationStart = match.index!
   const beforeDeclaration = code.slice(0, declarationStart)
-  const forHeader = /\bfor\s*(?:await\s*)?\([^()]*$/.exec(beforeDeclaration)
-  if (!forHeader)
+  if (!/\bfor\s*(?:await\s*)?\(\s*$/.test(beforeDeclaration))
     return
 
-  const headerStart = forHeader.index
-  const headerOpen = beforeDeclaration.indexOf('(', headerStart)
-  if (headerOpen === -1)
-    return
-
+  const headerOpen = beforeDeclaration.lastIndexOf('(')
   const headerEnd = findMatchingCharacter(code, headerOpen, '(', ')')
   if (headerEnd === -1)
     return

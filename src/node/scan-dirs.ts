@@ -1,15 +1,15 @@
 import type { ESMExport } from 'mlly'
 import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findExports, findTypeExports, resolve as mllyResolve } from 'mlly'
 import { basename, dirname, join, normalize, parse as parsePath, resolve } from 'pathe'
 import pm from 'picomatch'
 import { camelCase } from 'scule'
-import { glob } from 'tinyglobby'
+import { escapePath, glob } from 'tinyglobby'
 
 // JavaScript reserved words and keywords that mlly's regex parser may
 // incorrectly capture as export names from declaration expressions.
@@ -81,15 +81,42 @@ const FileExtensionLookup = [
   'jsx',
 ]
 
+const SubfileExtensionLookup = [
+  ...FileExtensionLookup,
+  'd.mts',
+  'd.cts',
+  'd.ts',
+]
+
 const FileLookupPatterns = `*.{${FileExtensionLookup.join(',')}}`
 
 const RE_EXCLAMATION_PREFIX = /^!/
 const RE_FILE_EXT = /\.\w+$/
 const RE_NAME_SEPARATOR = /[-_.]/
 const RE_DTS_EXT = /\.d\.[mc]?ts$/
+const RE_EXPORT_DEFAULT = /^export\s+default\b/
 
 function resolveGlobsExclude(glob: string, cwd: string) {
   return `${glob.startsWith('!') ? '!' : ''}${resolve(cwd, glob.replace(RE_EXCLAMATION_PREFIX, ''))}`
+}
+
+function escapeGlobBase(pattern: string): string {
+  const negated = pattern.startsWith('!')
+  const path = negated ? pattern.slice(1) : pattern
+
+  let base = path
+  while (base && !existsSync(base)) {
+    const parent = dirname(base)
+    if (parent === base || !path.startsWith(parent))
+      return pattern
+    base = parent
+  }
+
+  if (!base)
+    return pattern
+
+  const escaped = escapePath(base) + path.slice(base.length)
+  return negated ? `!${escaped}` : escaped
 }
 
 function joinGlobFilePattern(glob: string, filePattern: string) {
@@ -108,11 +135,11 @@ export function normalizeScanDirs(dirs: (string | ScanDir)[], options?: ScanDirE
 
     // Ends with a extension, consider as a file
     if (RE_FILE_EXT.test(glob))
-      return { glob, types }
+      return { glob: escapeGlobBase(glob), types }
 
     // Otherwise, append the default file patterns `*.{mts,cts,ts,tsx,mjs,cjs,js,jsx}`
-    const withFilePatterns = filePatterns.map(filePattern => ({ glob: joinGlobFilePattern(glob, filePattern), types }))
-    return [{ glob, types }, ...withFilePatterns]
+    const withFilePatterns = filePatterns.map(filePattern => ({ glob: escapeGlobBase(joinGlobFilePattern(glob, filePattern)), types }))
+    return [{ glob: escapeGlobBase(glob), types }, ...withFilePatterns]
   }).flat()
 }
 
@@ -154,7 +181,7 @@ export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanD
   const includeTypesMatchers = includeTypesDirs.map(dir => pm(dir.glob))
   const isIncludeTypes = (file: string) => includeTypesMatchers.some(match => match(file))
 
-  const imports = (await Promise.all(files.map(file => scanExports(file, isIncludeTypes(file))))).flat()
+  const imports = (await Promise.all(files.map(file => scanExports(file, isIncludeTypes(file), undefined, options)))).flat()
   const deduped = dedupeDtsExports(imports)
   return deduped
 }
@@ -178,7 +205,59 @@ export function dedupeDtsExports(exports: Import[]) {
   })
 }
 
-export async function scanExports(filepath: string, includeTypes: boolean, seen = new Set<string>()): Promise<Import[]> {
+function isFile(filepath: string) {
+  try {
+    return statSync(filepath).isFile()
+  }
+  catch {
+    return false
+  }
+}
+
+function resolveSubfile(filepath: string): string | undefined {
+  for (const ext of SubfileExtensionLookup) {
+    if (isFile(`${filepath}.${ext}`))
+      return `${filepath}.${ext}`
+    if (isFile(`${filepath}/index.${ext}`))
+      return `${filepath}/index.${ext}`
+  }
+  if (isFile(filepath))
+    return filepath
+}
+
+async function resolveSubfileSpecifier(specifier: string, filepath: string, options?: ScanDirExportsOptions): Promise<string | undefined> {
+  // 1. Relative to the file being scanned
+  const relative = resolveSubfile(resolve(dirname(filepath), specifier))
+  if (relative)
+    return relative
+
+  // 2. User provided resolver, so aliases (e.g. Nuxt's `#shared/...`) can be followed
+  if (options?.resolveId) {
+    try {
+      const resolved = await options.resolveId(specifier, filepath)
+      if (resolved) {
+        const withExtension = resolveSubfile(resolve(dirname(filepath), resolved))
+        if (withExtension)
+          return withExtension
+      }
+    }
+    catch {}
+  }
+
+  // 3. Module resolution, relative to the file being scanned so that bare
+  //    specifiers re-exported by an alias target resolve from that target's
+  //    location rather than from the current working directory.
+  try {
+    const resolved = normalize(fileURLToPath(await mllyResolve(specifier, { url: pathToFileURL(filepath) })))
+    if (isFile(resolved))
+      return resolved
+  }
+  catch {}
+
+  return undefined
+}
+
+export async function scanExports(filepath: string, includeTypes: boolean, seen = new Set<string>(), options?: ScanDirExportsOptions): Promise<Import[]> {
   if (seen.has(filepath)) {
     console.warn(`[unimport] "${filepath}" is already scanned, skipping`)
     return []
@@ -190,6 +269,7 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
   const exports = findExports(code)
   const defaultExport = exports.find(i => i.type === 'default')
 
+  let defaultAs: string | undefined
   if (defaultExport) {
     let name = parsePath(filepath).name
     if (name === 'index')
@@ -197,8 +277,8 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
 
     // Only camel-case name if it contains separators by which scule would split,
     // see STR_SPLITTERS: https://github.com/unjs/scule/blob/main/src/index.ts
-    const as = RE_NAME_SEPARATOR.test(name) ? camelCase(name) : name
-    imports.push({ name: 'default', as, from: filepath })
+    defaultAs = RE_NAME_SEPARATOR.test(name) ? camelCase(name) : name
+    imports.push({ name: 'default', as: defaultAs, from: filepath })
   }
 
   async function toImport(exports: ESMExport[], additional?: Partial<Import>) {
@@ -208,12 +288,25 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
           imports.push({ name, as: name, from: filepath, ...additional })
       }
       else if (exp.type === 'declaration') {
+        // `export default class X` is reported by `findExports` as both a default
+        // export and a declaration, but it has no named export. Skip the named
+        // value import so it does not shadow the default import, and emit the
+        // type entry under `default` with the default export's alias.
+        const isDefaultExport = RE_EXPORT_DEFAULT.test(exp.code)
         for (const name of exp.names) {
           if (JS_RESERVED_WORDS.has(name))
             continue
-          imports.push({ name, as: name, from: filepath, ...additional })
+          if (!isDefaultExport)
+            imports.push({ name, as: name, from: filepath, ...additional })
           if (exp.declarationType === 'enum' || exp.declarationType === 'const enum' || exp.declarationType === 'class') {
-            imports.push({ name, as: name, from: filepath, type: true, declarationType: exp.declarationType, ...additional })
+            imports.push({
+              name: isDefaultExport ? 'default' : name,
+              as: isDefaultExport ? (defaultAs ?? name) : name,
+              from: filepath,
+              type: true,
+              declarationType: exp.declarationType,
+              ...additional,
+            })
           }
         }
       }
@@ -227,42 +320,14 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
         }
         else {
           // export * from './foo', scan deeper
-          const subfile = exp.specifier
-          let subfilepath = resolve(dirname(filepath), subfile)
-          let subfilepathResolved = false
+          const subfilepath = await resolveSubfileSpecifier(exp.specifier, filepath, options)
 
-          for (const ext of FileExtensionLookup) {
-            if (existsSync(`${subfilepath}.${ext}`)) {
-              subfilepath = `${subfilepath}.${ext}`
-              break
-            }
-            else if (existsSync(`${subfilepath}/index.${ext}`)) {
-              subfilepath = `${subfilepath}/index.${ext}`
-              break
-            }
-          }
-
-          if (existsSync(subfilepath)) {
-            subfilepathResolved = true
-          }
-          else {
-            // Try to resolve the module
-            try {
-              subfilepath = await mllyResolve(exp.specifier)
-              subfilepath = normalize(fileURLToPath(subfilepath))
-              if (existsSync(subfilepath)) {
-                subfilepathResolved = true
-              }
-            }
-            catch {}
-          }
-
-          if (!subfilepathResolved) {
-            console.warn(`[unimport] failed to resolve "${subfilepath}", skip scanning`)
+          if (!subfilepath) {
+            console.warn(`[unimport] failed to resolve "${exp.specifier}" from "${filepath}", skip scanning`)
             continue
           }
 
-          const nested = await scanExports(subfilepath, includeTypes, seen)
+          const nested = await scanExports(subfilepath, includeTypes, seen, options)
           imports.push(...(additional
             ? nested.map(i => ({ ...i, ...additional }))
             : nested

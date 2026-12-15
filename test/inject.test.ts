@@ -126,6 +126,164 @@ async function doWork(items) {
       `)
   })
 
+  it('injects a top-level reference when a C-style for loop variable shadows the same name', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+function doWork() {
+  for (let ref = 0; ref < 1; ref++) {
+    console.log(ref)
+  }
+  console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        function doWork() {
+          for (let ref = 0; ref < 1; ref++) {
+            console.log(ref)
+          }
+          console.log(ref)
+        }"
+      `)
+  })
+
+  it('injects a top-level reference when an unbraced for-of body shadows the same name', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+const state = ref(new Set())
+function doWork(items) {
+  for (const ref of items)
+    console.log(ref.name)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        const state = ref(new Set())
+        function doWork(items) {
+          for (const ref of items)
+            console.log(ref.name)
+        }"
+      `)
+  })
+
+  it('injects a top-level reference when an unbraced for-in body shadows the same name', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+const state = ref(new Set())
+function doWork(items) {
+  for (const ref in items)
+    console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        const state = ref(new Set())
+        function doWork(items) {
+          for (const ref in items)
+            console.log(ref)
+        }"
+      `)
+  })
+
+  it('does not inject a loop-local variable from a multi-line unbraced for-of body', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+function doWork(items) {
+  for (const ref of items)
+    if (ref)
+      console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "function doWork(items) {
+          for (const ref of items)
+            if (ref)
+              console.log(ref)
+        }"
+      `)
+  })
+
+  it('does not inject a module-scoped var declared inside a nested block', async () => {
+    // `var` is function-scoped, so the enclosing block does not limit its scope
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+if (true) {
+  var ref = 1
+}
+console.log(ref)
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "if (true) {
+          var ref = 1
+        }
+        console.log(ref)"
+      `)
+  })
+
+  it('does not inject a var hoisted out of a for-await block', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+async function doWork(items) {
+  for await (const item of items) {
+    var ref = item
+  }
+  console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "async function doWork(items) {
+          for await (const item of items) {
+            var ref = item
+          }
+          console.log(ref)
+        }"
+      `)
+  })
+
+  it('injects a top-level reference when a function-scoped var shadows the same name inside a nested block', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+const state = ref(0)
+function doWork(flag) {
+  if (flag) {
+    var ref = 1
+  }
+  return ref
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        const state = ref(0)
+        function doWork(flag) {
+          if (flag) {
+            var ref = 1
+          }
+          return ref
+        }"
+      `)
+  })
+
   it('does not inject a loop-local for-of variable without an outer reference', async () => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'ref', from: 'vue' }],
@@ -186,6 +344,119 @@ function doWork(items) {
           }
           console.log(ref)
         }"
+      `)
+  })
+
+  it('does not treat calls followed by a bare block as a function body', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    for (const call of ['console.log()', 'foo()', 'foo()()', 'obj[\'log\']()', '(foo)()']) {
+      const code = `${call}\n{ var ref = 1 }\nconsole.log(ref)`
+      expect((await injectImports(code)).code).toBe(code)
+    }
+  })
+
+  it('recognizes object and class methods as function bodies for var scoping', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+const state = ref(0)
+class Worker {
+  run() {
+    if (true) {
+      var ref = 1
+    }
+    return ref
+  }
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        const state = ref(0)
+        class Worker {
+          run() {
+            if (true) {
+              var ref = 1
+            }
+            return ref
+          }
+        }"
+      `)
+  })
+
+  it('hoists block function declarations in CommonJS modules', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+if (true) { function ref() { return 1 } }
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "if (true) { function ref() { return 1 } }
+        module.exports = ref()"
+      `)
+
+    expect((await injectImports(`
+if (true) {
+  const x = 1
+  function ref() { return x }
+}
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "if (true) {
+          const x = 1
+          function ref() { return x }
+        }
+        module.exports = ref()"
+      `)
+  })
+
+  it('does not hoist async functions or named function expressions out of blocks in CommonJS', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+if (true) { async function ref() { return 1 } }
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "const { ref } = require('vue');
+        if (true) { async function ref() { return 1 } }
+        module.exports = ref()"
+      `)
+
+    expect((await injectImports(`
+if (true) { const fn = function ref() { return 1 } }
+module.exports = ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "const { ref } = require('vue');
+        if (true) { const fn = function ref() { return 1 } }
+        module.exports = ref()"
+      `)
+  })
+
+  it('keeps block-scoped function declarations in ESM modules', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+if (true) { function ref() { return 1 } }
+export default ref()
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        if (true) { function ref() { return 1 } }
+        export default ref()"
       `)
   })
 
@@ -418,5 +689,39 @@ import { baz } from 'baz'
 }`
 
     expect((await injectImports(code)).code).toBe(code)
+  })
+
+  it.each([
+    ['generator', 'function* useFoo() {}\nuseFoo()'],
+    ['generator with spaces', 'function * useFoo() {}\nuseFoo()'],
+    ['async generator', 'export async function* useFoo() {}\nuseFoo()'],
+    ['generic', 'function useFoo<T>(value: T) {}\nuseFoo(1)'],
+    ['generic with constraint', 'function useFoo<T extends Record<string, unknown>>(value: T) {}\nuseFoo({})'],
+    ['generic generator', 'function* useFoo<T>() {}\nuseFoo()'],
+    ['decimal literals followed by', 'const n = 1.\nfunction useFoo() {}\nuseFoo()'],
+  ])('does not inject imports for %s function declarations', async (_, code) => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'useFoo', from: 'test-id' }],
+    })
+
+    expect((await injectImports(code)).code).toBe(code)
+  })
+
+  it.each([
+    ['identifiers starting with `function`', 'functionuseFoo()\nuseFoo()'],
+    ['anonymous generators', 'export default function* () { useFoo() }'],
+    ['a `function` property followed by a statement', 'const x = api.function\nuseFoo.value'],
+    ['prose in JSX text', 'const el = <p>This function useFoo is nice</p>\nuseFoo()'],
+    ['a `function` property multiplied by a call', 'const x = api.function * useFoo()'],
+    ['a `function` property followed by a comparison', 'const x = api.function\nuseFoo < 3'],
+    ['identifiers ending in `$function`', 'const x = $function * useFoo()'],
+    ['non-ASCII identifiers ending in `function`', 'const x = \u03C0function * useFoo()'],
+  ])('does not treat %s as declarations', async (_, code) => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'useFoo', from: 'test-id' }],
+    })
+
+    expect((await injectImports(code)).code)
+      .toBe(`import { useFoo } from 'test-id';\n${code}`)
   })
 })

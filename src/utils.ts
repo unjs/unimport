@@ -11,7 +11,7 @@ export function defineUnimportPreset(preset: InlinePreset): InlinePreset {
 
 const RE_IDENTIFIER = /^[A-Z_$][\w$]*$/i
 const RE_SAFE_PROPERTY_NAME = /^[a-z$_][\w$]*$/i
-const RE_FILE_EXT = /\.[a-z]+$/i
+const RE_FILE_EXT = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/i
 const RE_RELATIVE_PATH = /^[./]/
 const RE_DTS_EXT = /\.d\.([cm]?)ts$/i
 const RE_SHEBANG = /^#!.+/
@@ -331,6 +331,7 @@ export function toTypeReExports(imports: Import[], options?: TypeDeclarationOpti
     if (strings.length) {
       strings.push(
         // This is a workaround for a TypeScript issue where type-only re-exports are not properly initialized.
+        '// @ts-ignore',
         `import('${from}')`,
       )
     }
@@ -436,7 +437,7 @@ export function addImportToCode(
   newEntries = onStringified?.(newEntries, newImports) ?? newEntries
 
   if (newEntries) {
-    const insertionIndex = injectAtLast
+    const insertionIndex = injectAtLast && firstOccurrence > 0
       ? findStaticImportsLazy().reverse().find(i => i.end <= firstOccurrence)?.end ?? 0
       : 0
 

@@ -334,6 +334,18 @@ To use the `acorn` parser, install `acorn` alongside `unimport`:
 npm install acorn
 ```
 
+### Native Inject (Rolldown)
+
+On Rolldown, and in `vite build` on Rolldown, `nativeInject` adds Rolldown's builtin [`injectPlugin`](https://rolldown.rs/builtin-plugins/inject) with the auto-imports and the plugin's `include` and `exclude`, so Rolldown adds the imports in Rust. The JS transform then only runs on CommonJS modules, modules that Rolldown doesn't parse as JS or TS, and modules that use virtual imports, the Vue template or directive addons, or imports with `with` attributes.
+
+```ts
+Unimport.vite({
+  nativeInject: true
+})
+```
+
+It needs Rolldown 1.3.4 or later; with an older version unimport warns and keeps the JS transform. `vite` dev and watch mode also keep the JS transform, and so do `resolveId`, `collectMeta`, and addons other than `vueTemplate` and `vueDirectives`. `@unimport-disable` comments don't stop Rolldown from adding imports.
+
 ### Vue Template Auto Import
 
 In Vue's template, the usage of API is in a different context than plain modules. Thus some custom transformations are required. To enable it, set `addons.vueTemplate` to `true`:
