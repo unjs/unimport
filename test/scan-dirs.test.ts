@@ -549,6 +549,31 @@ describe('scan-dirs', () => {
       { name: 'Legacy', as: 'Legacy', from: '/app/legacy.d.ts', type: true, declarationType: 'class' },
     ])
   })
+
+  it('should handle enums, distinct declarationTypes, undefined aliases, and mismatched names in dedupeDtsExports', () => {
+    const exports = dedupeDtsExports([
+      // Matching enum in non-dts drops the .d.mts enum, but keeps const enum (different declarationType)
+      { name: 'Status', as: 'Status', from: '/app/status.ts', type: true, declarationType: 'enum' },
+      { name: 'Status', as: 'Status', from: '/app/status.d.mts', type: true, declarationType: 'enum' },
+      { name: 'Status', as: 'Status', from: '/app/status.d.mts', type: true, declarationType: 'const enum' },
+      // Undefined `as` must match undefined `as`, not the literal string `"undefined"`
+      { name: 'NoAlias', from: '/app/no-alias.js' },
+      { name: 'NoAlias', from: '/app/no-alias.d.cts', type: true },
+      { name: 'NoAlias', as: 'undefined', from: '/app/no-alias.d.cts', type: true },
+      // Same `as` but different `name` must not dedupe
+      { name: 'default', as: 'Foo', from: '/app/foo.js' },
+      { name: 'Foo', as: 'Foo', from: '/app/foo.d.ts', type: true },
+    ])
+
+    expect(exports).toEqual([
+      { name: 'Status', as: 'Status', from: '/app/status.ts', type: true, declarationType: 'enum' },
+      { name: 'Status', as: 'Status', from: '/app/status.d.mts', type: true, declarationType: 'const enum' },
+      { name: 'NoAlias', from: '/app/no-alias.js' },
+      { name: 'NoAlias', as: 'undefined', from: '/app/no-alias.d.cts', type: true },
+      { name: 'default', as: 'Foo', from: '/app/foo.js' },
+      { name: 'Foo', as: 'Foo', from: '/app/foo.d.ts', type: true },
+    ])
+  })
 })
 
 it('normalizeScanDirs', () => {

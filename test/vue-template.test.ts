@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { compileTemplate } from 'vue/compiler-sfc'
 import { createUnimport, vueTemplateAddon } from '../src'
 import { functionWrapAddon } from './share'
@@ -145,5 +145,57 @@ describe('vue-template', () => {
         ], 64 /* STABLE_FRAGMENT */))
       }"
     `)
+  })
+
+  it('returns early when `_ctx.` has no regex matches', async () => {
+    const localCtx = createUnimport({
+      imports: [{ name: 'foo', from: 'foo', as: 'foo' }],
+      addons: { vueTemplate: true },
+    })
+    const getImportsSpy = vi.spyOn(localCtx.getInternalContext(), 'getImports')
+
+    const input = 'const x = my_ctx.foo; const y = "_ctx."'
+    const res = await localCtx.injectImports(input, 'a.vue', { autoImport: false })
+
+    expect(res.code).toBe(input)
+    expect(getImportsSpy).not.toHaveBeenCalled()
+  })
+
+  it('dedupes multiple and duplicate `_ctx` references while preserving first-match semantics', async () => {
+    const localCtx = createUnimport({
+      imports: [
+        { name: 'foo', from: 'foo', as: 'foo' },
+        { name: 'bar', from: 'bar', as: 'bar' },
+      ],
+      addons: [
+        vueTemplateAddon(),
+        {
+          extendImports(imports) {
+            return [
+              ...imports,
+              { name: 'dup', from: 'first', as: 'dup' },
+              { name: 'dup', from: 'second', as: 'dup' },
+            ]
+          },
+        },
+      ],
+    })
+
+    const input = 'const render = (_ctx) => [_ctx.foo, _ctx.dup, _ctx.bar, _ctx.foo, _ctx.unknown, _ctx.dup]'
+    const res = await localCtx.injectImports(input, 'a.vue', { autoImport: false })
+
+    expect(res.code).toBe(
+      `import { foo as __unimport_foo } from 'foo';\n`
+      + `import { dup as __unimport_dup } from 'first';\n`
+      + `import { bar as __unimport_bar } from 'bar';\n`
+      + `import { unref as __unimport_unref_ } from 'vue';`
+      + `const render = (_ctx) => [`
+      + `("foo" in _ctx ? _ctx.foo : __unimport_unref_(__unimport_foo)), `
+      + `("dup" in _ctx ? _ctx.dup : __unimport_unref_(__unimport_dup)), `
+      + `("bar" in _ctx ? _ctx.bar : __unimport_unref_(__unimport_bar)), `
+      + `("foo" in _ctx ? _ctx.foo : __unimport_unref_(__unimport_foo)), `
+      + `_ctx.unknown, `
+      + `("dup" in _ctx ? _ctx.dup : __unimport_unref_(__unimport_dup))]`,
+    )
   })
 })
