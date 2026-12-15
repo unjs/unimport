@@ -828,5 +828,33 @@ describe('vue-directives', () => {
       const second = replaceRoot((await ctx.injectImports(withMissingDirective.code, 'a.vue')).code.toString())
       expect(second).toBe(first)
     })
+
+    it('invalidates cached directive map and preserves first-match precedence', async () => {
+      const dynamicCtx = createUnimport({
+        imports: [
+          { name: 'vFoo', from: 'first-foo', meta: { vueDirective: true } },
+          { name: 'foo', from: 'second-foo', meta: { vueDirective: true } },
+        ],
+        addons: { vueDirectives: true },
+      })
+
+      const code = `import { resolveDirective as _resolveDirective } from "vue"\nconst _directive_foo = _resolveDirective("foo")\nconst _directive_bar = _resolveDirective("myBar")`
+      const first = (await dynamicCtx.injectImports(code, 'a.vue', { autoImport: false })).code
+      expect(first).toContain('from \'first-foo\'')
+      expect(first).not.toContain('from \'second-foo\'')
+      expect(first).toContain('_resolveDirective("myBar")')
+      expect(await dynamicCtx.generateTypeDeclarations()).not.toContain('vMyBar:')
+
+      await dynamicCtx.modifyDynamicImports(imports => [
+        ...imports,
+        { name: 'vMyBar', from: 'my-bar', meta: { vueDirective: true } },
+      ])
+
+      const second = (await dynamicCtx.injectImports(code, 'a.vue', { autoImport: false })).code
+      expect(second).toContain('from \'first-foo\'')
+      expect(second).toContain('from \'my-bar\'')
+      expect(second).not.toContain('_resolveDirective("myBar")')
+      expect(await dynamicCtx.generateTypeDeclarations()).toContain('vMyBar:')
+    })
   })
 })
