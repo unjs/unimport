@@ -179,6 +179,26 @@ describe('detect-oxc', () => {
     }
   })
 
+  it('transforms nested virtual imports in TypeScript module declarations when autoImport is false', async () => {
+    const virtualCtx = createUnimport({
+      parser: 'oxc',
+      imports: [
+        { name: 'ref', from: 'vue' },
+        { name: 'computed', from: 'vue' },
+      ],
+      virtualImports: ['#imports'],
+    })
+
+    const code = `declare module 'm' {\n  import { ref as myRef } from '#imports'\n  export function f() { return computed(myRef) }\n}`
+    const result = await virtualCtx.injectImports(code, '/x/ambient.ts', { autoImport: false })
+
+    // Explicit virtual import is transformed & removed; implicit `computed` is NOT auto-imported
+    expect(result.imports).toEqual([{ from: 'vue', name: 'ref', as: 'myRef' }])
+    expect(result.code).toBe(
+      `import { ref as myRef } from 'vue';\ndeclare module 'm' {\n  \n  export function f() { return computed(myRef) }\n}`,
+    )
+  })
+
   it('produces identical scope traversal across raw transfer, JSON oxc-parser, and rolldown/utils', () => {
     const samples: Array<{ id: string, code: string }> = [
       {
@@ -486,6 +506,56 @@ describe('detect-oxc loader and fallbacks', () => {
     )
     expect(importedId).toBe('rolldown/utils')
     expect(result.matchedImports.map(i => i.name)).toEqual(['defineEventHandler'])
+  })
+
+  it('falls back to rolldown/utils when oxc-parser resolves but fails to load', async () => {
+    vi.resetModules()
+    const importedIds: string[] = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
+      resolveModule: () => undefined,
+      importModule: async (id: string) => {
+        importedIds.push(id)
+        if (id === 'oxc-parser')
+          throw new Error('Cannot find native binding for oxc-parser')
+        return { parseSync: parseWithRolldown }
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/binding-fallback.ts')
+    expect(importedIds).toEqual(['oxc-parser', 'rolldown/utils'])
+    expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
+  })
+
+  it('preserves the original oxc-parser load error when rolldown fallback also fails', async () => {
+    vi.resetModules()
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
+      resolveModule: () => undefined,
+      importModule: async (id: string) => {
+        if (id === 'oxc-parser')
+          throw new Error('oxc native binding missing')
+        throw new Error('rolldown load failed')
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    await expect(detectImportsOxc('ref(1)', ctx, undefined, '/x/both-fail.ts'))
+      .rejects
+      .toThrow('oxc native binding missing')
   })
 
   it('throws a clear error when neither oxc-parser nor rolldown is installed', async () => {

@@ -28,22 +28,37 @@ let detectorPromise: Promise<Detector> | undefined
 
 async function loadDetector(): Promise<Detector> {
   const paths = [import.meta.url]
-  let parseSync: ParseSync
+  let parseSync: ParseSync | undefined
   let useRawTransfer = false
+  let oxcError: unknown
 
   if (isPackageExists('oxc-parser', { paths })) {
-    const resolved = resolveModule('oxc-parser', { paths })
-    const url = resolved ? pathToFileURL(resolved).href : 'oxc-parser'
-    const oxc = await importModule<OxcParserModule>(url)
-    parseSync = oxc.parseSync
-    useRawTransfer = typeof oxc.rawTransferSupported === 'function' && oxc.rawTransferSupported()
+    try {
+      const resolved = resolveModule('oxc-parser', { paths })
+      const url = resolved ? pathToFileURL(resolved).href : 'oxc-parser'
+      const oxc = await importModule<OxcParserModule>(url)
+      parseSync = oxc.parseSync
+      useRawTransfer = typeof oxc.rawTransferSupported === 'function' && oxc.rawTransferSupported()
+    }
+    catch (err) {
+      oxcError = err
+    }
   }
-  else if (isPackageExists('rolldown', { paths })) {
-    const resolved = resolveModule('rolldown/utils', { paths })
-    const url = resolved ? pathToFileURL(resolved).href : 'rolldown/utils'
-    parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+
+  if (!parseSync && isPackageExists('rolldown', { paths })) {
+    try {
+      const resolved = resolveModule('rolldown/utils', { paths })
+      const url = resolved ? pathToFileURL(resolved).href : 'rolldown/utils'
+      parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+    }
+    catch (err) {
+      throw oxcError ?? err
+    }
   }
-  else {
+
+  if (!parseSync) {
+    if (oxcError)
+      throw oxcError
     throw new Error(
       '[unimport] the `oxc` parser requires either `rolldown` or `oxc-parser` to be installed.',
     )

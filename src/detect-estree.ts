@@ -57,11 +57,7 @@ export function createEstreeDetector(parse: (code: string, id?: string) => Progr
           matchedImports = await addon.matchImports?.call(ctx, identifiers, matchedImports) || matchedImports
       }
       else if (onImportDeclaration) {
-        for (let i = 0; i < ast.body.length; i++) {
-          const stmt = ast.body[i]
-          if (stmt.type === 'ImportDeclaration')
-            onImportDeclaration(stmt)
-        }
+        collectImportDeclarations(ast.body, onImportDeclaration)
       }
 
       if (virtualRanges) {
@@ -106,6 +102,27 @@ interface WalkState {
   refScopes: InternalScope[]
   filterMap: Map<string, Import> | undefined
   onImportDeclaration: ((node: ImportDeclaration) => void) | undefined
+}
+
+function collectImportDeclarations(
+  stmts: any[],
+  onImportDeclaration: (node: ImportDeclaration) => void,
+) {
+  for (let i = 0; i < stmts.length; i++) {
+    let stmt = stmts[i]
+    if (!stmt)
+      continue
+    if (stmt.type === 'ImportDeclaration') {
+      onImportDeclaration(stmt)
+      continue
+    }
+    if (stmt.type === 'ExportNamedDeclaration')
+      stmt = stmt.declaration
+    while (stmt?.type === 'TSModuleDeclaration')
+      stmt = stmt.body
+    if (stmt?.type === 'TSModuleBlock')
+      collectImportDeclarations(stmt.body, onImportDeclaration)
+  }
 }
 
 function collectVirtualImport(
