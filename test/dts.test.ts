@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { expect, it } from 'vitest'
-import { createUnimport, toTypeDeclarationItems } from '../src'
+import { createUnimport, stripFileExtension, toTypeDeclarationFile, toTypeDeclarationItems } from '../src'
 
 it('dts', async () => {
   const cwd = process.cwd().replace(/\\/g, '/')
@@ -461,4 +461,85 @@ it('should handle empty imports with groupBySource', async () => {
   expect(await generateTypeDeclarations({ groupBySource: true })).toBe(
     await generateTypeDeclarations(),
   )
+})
+
+it('should preserve exact lexicographical ordering, tie-breaking, and special names in dts', () => {
+  const imports = [
+    { name: 'ref', as: 'ref', from: 'vue' },
+    { name: 'ref2', as: 'ref2', from: 'vue' },
+    { name: 'ref$', as: 'ref$', from: 'vue' },
+    { name: 'refA', as: 'refA', from: 'vue' },
+    { name: 'ref_a', as: 'ref_a', from: 'vue' },
+    { name: 'dup', as: 'dup', from: 'b-pkg' },
+    { name: 'dup', as: 'dup', from: 'a-pkg' },
+    { name: 'foo-bar', as: 'fooBar', from: 'constructor' },
+    { name: 'π', as: 'π', from: '__proto__' },
+    { name: '123', as: 'numExport', from: 'toString' },
+  ]
+
+  const items = toTypeDeclarationItems(imports)
+  const expectedItems = [...items].sort()
+  expect(items).toEqual(expectedItems)
+  // `:` (58) sorts after `$` (36) and `2` (50), and before `A` (65) and `_` (95)
+  expect(items.indexOf('const ref$: typeof import(\'vue\').ref$')).toBeLessThan(items.indexOf('const ref2: typeof import(\'vue\').ref2'))
+  expect(items.indexOf('const ref2: typeof import(\'vue\').ref2')).toBeLessThan(items.indexOf('const ref: typeof import(\'vue\').ref'))
+  expect(items.indexOf('const ref: typeof import(\'vue\').ref')).toBeLessThan(items.indexOf('const refA: typeof import(\'vue\').refA'))
+  // Tie-break on duplicate `as` by full line
+  expect(items.indexOf('const dup: typeof import(\'a-pkg\').dup')).toBeLessThan(items.indexOf('const dup: typeof import(\'b-pkg\').dup'))
+  // Non-identifiers and non-ASCII names use bracket notation
+  expect(items).toContain('const fooBar: typeof import(\'constructor\')[\'foo-bar\']')
+  expect(items).toContain('const π: typeof import(\'__proto__\')[\'π\']')
+  expect(items).toContain('const numExport: typeof import(\'toString\')[\'123\']')
+
+  const file = toTypeDeclarationFile(imports)
+  expect(file).toBe(`export {}\ndeclare global {\n${items.map(i => `  ${i}`).join('\n')}\n}`)
+
+  // Grouped output matches items and safely handles prototype-property source names
+  const groupedItems = toTypeDeclarationItems(imports, { groupBySource: true })
+  const groupedFile = toTypeDeclarationFile(imports, { groupBySource: true })
+  expect(groupedFile).toBe(`export {}\ndeclare global {\n${groupedItems.map(i => i ? `  ${i}` : '').join('\n')}\n}`)
+  expect(groupedFile).toContain('// __proto__')
+  expect(groupedFile).toContain('// constructor')
+  expect(groupedFile).toContain('// toString')
+
+  // Fallback when `as` is missing or contains `:`
+  const fallbackImports = [
+    { name: 'b', from: 'pkg' },
+    { name: 'a', as: 'a:b', from: 'pkg' },
+    { name: 'a', as: 'a', from: 'pkg' },
+  ]
+  const fallbackItems = toTypeDeclarationItems(fallbackImports)
+  expect(fallbackItems).toEqual([...fallbackItems].sort())
+  expect(toTypeDeclarationFile(fallbackImports)).toBe(`export {}\ndeclare global {\n${fallbackItems.map(i => `  ${i}`).join('\n')}\n}`)
+})
+
+it('should strip supported file extensions accurately', () => {
+  expect(stripFileExtension('vue')).toBe('vue')
+  expect(stripFileExtension('/a/b/foo.ts')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.TS')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.mts')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.cts')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.js')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.mjs')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.cjs')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.tsx')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/foo.jsx')).toBe('/a/b/foo')
+  expect(stripFileExtension('/a/b/Comp.vue')).toBe('/a/b/Comp')
+  expect(stripFileExtension('/a/b/types.d.ts')).toBe('/a/b/types.d')
+  expect(stripFileExtension('/a/b/data.json')).toBe('/a/b/data.json')
+  expect(stripFileExtension('.ts')).toBe('')
+})
+
+it('should handle very long shared alias prefixes without exhausting the call stack', () => {
+  const prefix = 'a'.repeat(20_000)
+  const imports = Array.from({ length: 24 }, (_, idx) => {
+    const suffix = String(23 - idx).padStart(2, '0')
+    const name = `${prefix}${suffix}`
+    return { name, as: name, from: 'long-prefix-pkg' }
+  })
+
+  const items = toTypeDeclarationItems(imports)
+  expect(items).toEqual([...items].sort())
+  expect(items[0]).toContain(`${prefix}00`)
+  expect(items[23]).toContain(`${prefix}23`)
 })
