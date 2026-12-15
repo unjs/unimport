@@ -1,5 +1,7 @@
+import { unlinkSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import process from 'node:process'
 import { join, relative } from 'pathe'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createUnimport, dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
@@ -886,6 +888,190 @@ describe('scan-dirs', () => {
       expect(anonExtends).toEqual([
         { name: 'default', as: 'AnonExtends' },
       ])
+    })
+
+    it('handles non-ASCII ECMAScript whitespace, all line terminators, and multi-line block comment ASI', async () => {
+      const wsResult = await scanCode('unicode-ws.ts', [
+        `export\u2003const emSpaceExport = 1`,
+        `export\u3000const ideographicSpaceExport = 2`,
+        `// line comment ended by LS\u2028export const afterLsComment = 3`,
+        `// line comment ended by PS\u2029export const afterPsComment = 4`,
+        `export const beforeBlockNl = 1 /*\n*/ export const afterBlockNl = 5;`,
+        `export const beforeInlineBlock = 1 /* inline */ + 2, afterInlineBlock = 6`,
+      ].join('\n'))
+      expect(wsResult.map(i => i.name)).toEqual([
+        'emSpaceExport',
+        'ideographicSpaceExport',
+        'afterLsComment',
+        'afterPsComment',
+        'beforeBlockNl',
+        'afterBlockNl',
+        'beforeInlineBlock',
+        'afterInlineBlock',
+      ])
+
+      const crShebang = await scanCode('cr-shebang.ts', '#!/usr/bin/env node\rexport const afterCrShebang = 1\r')
+      expect(crShebang).toEqual([
+        { name: 'afterCrShebang', as: 'afterCrShebang' },
+      ])
+    })
+
+    it('decodes escaped quoted export names and star specifiers without trimming', async () => {
+      await writeFile(join(root, 'escaped-target.ts'), 'export const escapedTarget = 1\n', 'utf-8')
+      const result = await scanCode('escaped-strings.ts', [
+        `export * from './escaped-\\\ntarget'`,
+        `export * from './escaped-\\\u2028target'`,
+        `export { a as '\\u0066oo', b as '\\x62ar' } from './other'`,
+        `export { c as ' padded ' } from './other'`,
+      ].join('\n'))
+
+      expect(result).toEqual([
+        { name: 'foo', as: 'foo' },
+        { name: 'bar', as: 'bar' },
+        { name: ' padded ', as: ' padded ' },
+        { name: 'escapedTarget', as: 'escapedTarget' },
+      ])
+    })
+
+    it('skips regex literals inside destructuring defaults, template interpolations, control heads, and member divisions', async () => {
+      const result = await scanCode('regex-edge.ts', `
+        export const [rx = /]/, ry] = []
+        const tpl = \`\${/}/} export const fakeInTpl = 1\`
+        export const afterTplRegex = 1
+        if (ok) /export const fakeCtrl = 1/.test(s)
+        export const afterCtrlRegex = 1
+        while (ok) /export const fakeWhile = 1/.test(s)
+        export const afterWhileRegex = 1
+        const n = (obj.return / 2) / 3
+        export const afterMemberDiv = 1
+        const m = (obj.if(x) / 2) / 3
+        export const afterMemberIfDiv = 1
+      `)
+
+      expect(result.map(i => i.name)).toEqual([
+        'rx',
+        'ry',
+        'afterTplRegex',
+        'afterCtrlRegex',
+        'afterWhileRegex',
+        'afterMemberDiv',
+        'afterMemberIfDiv',
+      ])
+    })
+
+    it('handles TS instantiation expressions, comparisons followed by > (d), and linear-time comparison chains', async () => {
+      const result = await scanCode('generics-edge.ts', `
+        export const factory = make<A, B>;
+        export const factory2 = make<A, B>, sibling = 1
+        export const factoryNl = make<A, B>
+        export const afterFactoryNl = 2
+        export const cmpX = a < b, cmpY = c > (d)
+        export const cmpAnd = a < b && c > (d), cmpAfterAnd = 3
+      `)
+
+      expect(result.map(i => i.name)).toEqual([
+        'factory',
+        'factory2',
+        'sibling',
+        'factoryNl',
+        'afterFactoryNl',
+        'cmpX',
+        'cmpY',
+        'cmpAnd',
+        'cmpAfterAnd',
+      ])
+
+      const chain = `export const chain = ${Array.from({ length: 10000 }, (_, i) => `v${i}`).join(' < ')};\nexport const afterChain = 1\n`
+      const t0 = performance.now()
+      const chainRes = await scanCode('comparison-chain.ts', chain)
+      const elapsed = performance.now() - t0
+      expect(chainRes.map(i => i.name)).toEqual(['chain', 'afterChain'])
+      expect(elapsed).toBeLessThan(200)
+    })
+
+    it('distinguishes short `export { type as }` and `export { type as as }` forms', async () => {
+      const result = await scanCode('type-as-short.ts', `
+        export { type as }
+        export { type as as }
+        export { type as as Alias }
+      `)
+
+      expect(result).toEqual([
+        { name: 'as', as: 'as' },
+        { name: 'as', as: 'as', type: true },
+        { name: 'Alias', as: 'Alias', type: true },
+      ])
+    })
+
+    it('ignores apostrophes and quotes in JSX text inside .tsx files', async () => {
+      const result = await scanCode('jsx-apostrophe.tsx', `
+        const el = <div>don't say "hi"</div>
+        export const afterJsxApostrophe = 1
+        export const GenericComp = () => <Card<Record<string, number>> title="it's">can't {<span>won't</span>}</Card>
+        export const afterGenericJsx = 2
+        export const FragComp = () => <>we're {foo('export const fake = 1')}</>
+        export const afterFrag = 3
+      `)
+
+      expect(result.map(i => i.name)).toEqual([
+        'afterJsxApostrophe',
+        'GenericComp',
+        'afterGenericJsx',
+        'FragComp',
+        'afterFrag',
+      ])
+    })
+
+    it('does not leave unhandled rejections if a later synchronous file read fails after a star scan starts', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'unimport-unhandled-'))
+      const aFile = join(dir, 'a.ts')
+      const depFile = join(dir, 'dep.ts')
+      const zFile = join(dir, 'z.ts')
+      await writeFile(aFile, `export * from '#dep'\n`, 'utf-8')
+      await writeFile(depFile, `export const depVal = 1\n`, 'utf-8')
+      await writeFile(zFile, `export const zVal = 2\n`, 'utf-8')
+
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+      process.on('unhandledRejection', onUnhandled)
+
+      try {
+        let deletedZ = false
+        await expect(scanDirExports([dir], {
+          fileFilter: (file) => {
+            if (!deletedZ && file.endsWith('z.ts')) {
+              deletedZ = true
+              unlinkSync(zFile)
+            }
+            return true
+          },
+          resolveId: async (id) => {
+            if (id === '#dep') {
+              await new Promise(resolve => setTimeout(resolve, 10))
+              // Delete dep.ts right after resolveSubfile's statSync runs, before nested scanExports reads it
+              queueMicrotask(() => {
+                queueMicrotask(() => {
+                  try {
+                    unlinkSync(depFile)
+                  }
+                  catch {}
+                })
+              })
+              return depFile
+            }
+          },
+        })).rejects.toThrow()
+
+        // Allow pending async star scan to settle
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(unhandled).toEqual([])
+      }
+      finally {
+        process.off('unhandledRejection', onUnhandled)
+        await rm(dir, { recursive: true, force: true })
+      }
     })
   })
 })

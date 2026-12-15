@@ -94,6 +94,7 @@ const RE_EXCLAMATION_PREFIX = /^!/
 const RE_FILE_EXT = /\.\w+$/
 const RE_NAME_SEPARATOR = /[-_.]/
 const RE_DTS_EXT = /\.d\.[mc]?ts$/
+const RE_JSX_EXT = /\.[jt]sx$/
 
 function resolveGlobsExclude(glob: string, cwd: string) {
   return `${glob.startsWith('!') ? '!' : ''}${resolve(cwd, glob.replace(RE_EXCLAMATION_PREFIX, ''))}`
@@ -256,25 +257,37 @@ export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanD
   const results: (Import[] | Promise<Import[]>)[] = Array.from({ length: files.length })
   let hasAsync = false
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i]
-    let includeTypes: boolean
-    if (!mixedTypes) {
-      includeTypes = hasTrue
-    }
-    else {
-      const dirIdx = fileDirIndices![i]
-      const matchedDir = dirIdx >= 0 ? normalizedDirs[dirIdx] : undefined
-      if (matchedDir && !matchedDir.glob.startsWith('!') && matchedDir.types)
-        includeTypes = true
-      else
-        includeTypes = typeMatchers!.some(match => match(file))
-    }
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
+      let includeTypes: boolean
+      if (!mixedTypes) {
+        includeTypes = hasTrue
+      }
+      else {
+        const dirIdx = fileDirIndices![i]
+        const matchedDir = dirIdx >= 0 ? normalizedDirs[dirIdx] : undefined
+        if (matchedDir && !matchedDir.glob.startsWith('!') && matchedDir.types)
+          includeTypes = true
+        else
+          includeTypes = typeMatchers!.some(match => match(file))
+      }
 
-    const r = scanExportsInternal(file, includeTypes, undefined, options)
-    if (r instanceof Promise)
-      hasAsync = true
-    results[i] = r
+      const r = scanExportsInternal(file, includeTypes, undefined, options)
+      if (r instanceof Promise)
+        hasAsync = true
+      results[i] = r
+    }
+  }
+  catch (err) {
+    if (hasAsync) {
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i]
+        if (r instanceof Promise)
+          r.catch(() => {})
+      }
+    }
+    throw err
   }
 
   const resolved = hasAsync ? await Promise.all(results) : (results as Import[][])
@@ -472,7 +485,7 @@ function scanExportsInternal(
 
   const imports: Import[] = []
   const code = readFileSync(filepath, 'utf-8')
-  const scanned = scanExportsFast(code)
+  const scanned = scanExportsFast(code, RE_JSX_EXT.test(filepath))
 
   let defaultAs: string | undefined
   if (scanned.hasDefault) {
