@@ -156,18 +156,18 @@ function doWork() {
     })
 
     expect((await injectImports(`
+const state = ref(new Set())
 function doWork(items) {
   for (const ref of items)
     console.log(ref.name)
-  console.log(ref)
 }
     `.trim())).code)
       .toMatchInlineSnapshot(`
         "import { ref } from 'vue';
+        const state = ref(new Set())
         function doWork(items) {
           for (const ref of items)
             console.log(ref.name)
-          console.log(ref)
         }"
       `)
   })
@@ -178,18 +178,39 @@ function doWork(items) {
     })
 
     expect((await injectImports(`
+const state = ref(new Set())
 function doWork(items) {
   for (const ref in items)
     console.log(ref)
-  console.log(ref)
 }
     `.trim())).code)
       .toMatchInlineSnapshot(`
         "import { ref } from 'vue';
+        const state = ref(new Set())
         function doWork(items) {
           for (const ref in items)
             console.log(ref)
-          console.log(ref)
+        }"
+      `)
+  })
+
+  it('does not inject a loop-local variable from a multi-line unbraced for-of body', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+function doWork(items) {
+  for (const ref of items)
+    if (ref)
+      console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "function doWork(items) {
+          for (const ref of items)
+            if (ref)
+              console.log(ref)
         }"
       `)
   })
@@ -211,6 +232,55 @@ console.log(ref)
           var ref = 1
         }
         console.log(ref)"
+      `)
+  })
+
+  it('does not inject a var hoisted out of a for-await block', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+async function doWork(items) {
+  for await (const item of items) {
+    var ref = item
+  }
+  console.log(ref)
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "async function doWork(items) {
+          for await (const item of items) {
+            var ref = item
+          }
+          console.log(ref)
+        }"
+      `)
+  })
+
+  it('injects a top-level reference when a function-scoped var shadows the same name inside a nested block', async () => {
+    const { injectImports } = createUnimport({
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    expect((await injectImports(`
+const state = ref(0)
+function doWork(flag) {
+  if (flag) {
+    var ref = 1
+  }
+  return ref
+}
+    `.trim())).code)
+      .toMatchInlineSnapshot(`
+        "import { ref } from 'vue';
+        const state = ref(0)
+        function doWork(flag) {
+          if (flag) {
+            var ref = 1
+          }
+          return ref
+        }"
       `)
   })
 

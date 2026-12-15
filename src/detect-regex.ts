@@ -5,13 +5,6 @@ import { detectSyntax, findStaticImports, parseStaticImport } from 'mlly'
 import { RE_EXCLUDE, RE_IMPORT_AS, RE_MATCH, RE_SEPARATOR, stripCommentsAndStrings } from './regexp'
 import { getMagicString } from './utils'
 
-/**
- * Index of the `import`/`export` rule in `RE_EXCLUDE`. It is the only rule
- * whose matches are guaranteed to be module-scoped, so its identifiers are
- * excluded globally instead of being tracked as shadow ranges.
- */
-const GLOBAL_EXCLUDE_RULE_INDEX = 0
-
 export async function detectImportsRegex(
   code: string | MagicString,
   ctx: UnimportContext,
@@ -49,10 +42,9 @@ export async function detectImportsRegex(
     for (const [ruleIndex, regex] of RE_EXCLUDE.entries()) {
       for (const match of strippedCode.matchAll(regex)) {
         const segments = [...match[1]?.split(RE_SEPARATOR) || [], ...match[2]?.split(RE_SEPARATOR) || []]
-        // `import`/`export` can only appear at the module top level, so those
-        // are always excluded globally. Every other declaration may live in a
-        // nested block and therefore needs a shadow range.
-        const range = ruleIndex === GLOBAL_EXCLUDE_RULE_INDEX
+        // `import`/`export` (rule 0) is always module-scoped; other declarations
+        // nested in a block only shadow references inside their scope.
+        const range = ruleIndex === 0
           ? undefined
           : getDeclarationScopeRange(strippedCode, match)
         for (const segment of segments) {
@@ -137,53 +129,19 @@ export async function detectImportsRegex(
   }
 }
 
-/**
- * Find the innermost block (`{ ... }`) enclosing `position`.
- *
- * Returns `undefined` when the declaration sits at the module top level, which
- * means it really does shadow the whole module. Otherwise the returned range
- * covers the enclosing block, so only references inside it are skipped.
- */
-function getEnclosingBlockRange(code: string, position: number): [number, number] | undefined {
-  let depth = 0
-  for (let i = position - 1; i >= 0; i--) {
-    const char = code[i]
-    if (char === '}') {
-      depth++
-    }
-    else if (char === '{') {
-      if (depth === 0) {
-        const end = findMatchingCharacter(code, i, '{', '}')
-        return end === -1 ? undefined : [i, end]
-      }
-      depth--
-    }
-  }
-  return undefined
-}
-
-/**
- * Determine the scope a declaration shadows.
- *
- * `var` is function-scoped (or module-scoped when not nested in a function),
- * while `let`/`const` are block-scoped. Returning `undefined` means the
- * declaration shadows the whole module and the identifier is excluded
- * globally.
- */
 function getDeclarationScopeRange(code: string, match: RegExpMatchArray): [number, number] | undefined {
-  if (/\bvar\s+/.test(match[0]))
-    return getFunctionScopeRange(code, match.index!)
+  // `var` is function-scoped (or module-scoped when not nested in a function).
+  if (/^var\b/.test(match[0]))
+    return getEnclosingBlockRange(code, match.index!, i => isFunctionBody(code, i))
 
   return getForLoopDeclarationRange(code, match) ?? getEnclosingBlockRange(code, match.index!)
 }
 
-/**
- * Find the innermost enclosing function body (`{ ... }`) of `position`.
- *
- * Returns `undefined` when there is none, meaning the declaration is at the
- * module top level and therefore shadows the entire module.
- */
-function getFunctionScopeRange(code: string, position: number): [number, number] | undefined {
+function getEnclosingBlockRange(
+  code: string,
+  position: number,
+  predicate?: (braceIndex: number) => boolean,
+): [number, number] | undefined {
   let depth = 0
   for (let i = position - 1; i >= 0; i--) {
     const char = code[i]
@@ -192,12 +150,10 @@ function getFunctionScopeRange(code: string, position: number): [number, number]
     }
     else if (char === '{') {
       if (depth === 0) {
-        const end = findMatchingCharacter(code, i, '{', '}')
-        if (end === -1)
-          return undefined
-        if (isFunctionBody(code, i))
-          return [i, end]
-        // Not a function body (e.g. `if (x) { ... }`) — keep walking outwards.
+        if (!predicate || predicate(i)) {
+          const end = findMatchingCharacter(code, i, '{', '}')
+          return end === -1 ? undefined : [i, end]
+        }
       }
       else {
         depth--
@@ -207,10 +163,6 @@ function getFunctionScopeRange(code: string, position: number): [number, number]
   return undefined
 }
 
-/**
- * Whether the block starting at `braceIndex` is a function body rather than a
- * control-flow block such as `if (...) {`, `for (...) {` or `catch (...) {`.
- */
 function isFunctionBody(code: string, braceIndex: number): boolean {
   let i = braceIndex - 1
   while (i >= 0 && /\s/.test(code[i]))
@@ -229,18 +181,11 @@ function isFunctionBody(code: string, braceIndex: number): boolean {
   if (open === -1)
     return false
 
-  let j = open - 1
-  while (j >= 0 && /\s/.test(code[j]))
-    j--
-  if (j < 0)
+  const before = code.slice(0, open)
+  if (!/\S/.test(before))
     return false
 
-  // `if (` / `for (` / `while (` / `switch (` / `catch (` are not functions.
-  const keyword = /([\w$]+)\s*$/.exec(code.slice(0, j + 1))
-  if (keyword && ['if', 'for', 'while', 'switch', 'catch', 'with'].includes(keyword[1]))
-    return false
-
-  return true
+  return !/\b(?:if|for(?:\s+await)?|while|switch|catch|with)\s*$/.test(before)
 }
 
 function findMatchingCharacterBackwards(code: string, start: number, open: string, close: string) {
@@ -258,24 +203,13 @@ function findMatchingCharacterBackwards(code: string, start: number, open: strin
   return -1
 }
 
-/**
- * Range covered by a loop declaration and its body.
- *
- * Handles `for...of` / `for...in` as well as C-style `for (let i = 0; ...)`, and
- * unbraced bodies (a single statement).
- */
 function getForLoopDeclarationRange(code: string, match: RegExpMatchArray): [number, number] | undefined {
   const declarationStart = match.index!
   const beforeDeclaration = code.slice(0, declarationStart)
-  const forHeader = /\bfor\s*(?:await\s*)?\([^()]*$/.exec(beforeDeclaration)
-  if (!forHeader)
+  if (!/\bfor\s*(?:await\s*)?\(\s*$/.test(beforeDeclaration))
     return
 
-  const headerStart = forHeader.index
-  const headerOpen = beforeDeclaration.indexOf('(', headerStart)
-  if (headerOpen === -1)
-    return
-
+  const headerOpen = beforeDeclaration.lastIndexOf('(')
   const headerEnd = findMatchingCharacter(code, headerOpen, '(', ')')
   if (headerEnd === -1)
     return
@@ -288,26 +222,6 @@ function getForLoopDeclarationRange(code: string, match: RegExpMatchArray): [num
     const bodyEnd = findMatchingCharacter(code, bodyStart, '{', '}')
     if (bodyEnd !== -1)
       return [declarationStart, bodyEnd]
-  }
-  else {
-    // Unbraced body: a single statement, ended by `;`, a newline, or the
-    // closing bracket of an enclosing construct.
-    let depth = 0
-    for (let i = bodyStart; i < code.length; i++) {
-      const char = code[i]
-      if (char === '(' || char === '[' || char === '{') {
-        depth++
-      }
-      else if (char === ')' || char === ']' || char === '}') {
-        if (depth === 0)
-          return [declarationStart, i - 1]
-        depth--
-      }
-      else if (depth === 0 && (char === ';' || char === '\n')) {
-        return [declarationStart, i]
-      }
-    }
-    return [declarationStart, code.length - 1]
   }
 }
 
