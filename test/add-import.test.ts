@@ -180,7 +180,7 @@ describe('strippedCode reuse', () => {
     }
   })
 
-  it('reuses strippedCode in injectImports on regex path when virtualImports masking is inactive', async () => {
+  it('avoids stripCommentsAndStrings in injectImports on regex path', async () => {
     const spy = vi.spyOn(regexp, 'stripCommentsAndStrings')
     const ctx = createUnimport({
       imports: [{ name: 'ref', from: 'vue' }],
@@ -192,7 +192,7 @@ describe('strippedCode reuse', () => {
       const code = `import { computed } from 'vue'\nconst fake = "import { foo } from 'vue'"\nconst x = ref(1)`
       const result = await ctx.injectImports(code)
 
-      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy).not.toHaveBeenCalled()
       expect(result.code).toBe(`import { ref, computed } from 'vue'\nconst fake = "import { foo } from 'vue'"\nconst x = ref(1)`)
     }
     finally {
