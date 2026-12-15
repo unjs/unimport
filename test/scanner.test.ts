@@ -216,6 +216,131 @@ describe('single-pass scanner edge cases', () => {
       expect(res.code).toBe(`import { ref } from 'vue';\nconst a = ref(1)\n// appended`)
     })
   })
+
+  describe('review regression cases', () => {
+    it('keeps candidate filter current when callers mutate the map returned by getImportMap', async () => {
+      const unimport = createUnimport({ imports: [] })
+      const map = await unimport.getImportMap()
+      expect((await unimport.injectImports('ref()')).code).toBe('ref()')
+
+      map.set('ref', { name: 'ref', as: 'ref', from: 'vue' })
+      expect((await unimport.injectImports('ref()')).code)
+        .toBe(`import { ref } from 'vue';\nref()`)
+
+      map.delete('ref')
+      expect((await unimport.injectImports('ref()')).code).toBe('ref()')
+    })
+
+    it('shares the same MagicString editor with injectImportsResolved and injectImportsStringified on string input', async () => {
+      const unimport = createVueUnimport({
+        addons: [{
+          injectImportsResolved(imports, s) {
+            s.append('\n// resolved-hook')
+            return imports
+          },
+          injectImportsStringified(str, _imports, s) {
+            s.append('\n// stringified-hook')
+            return str
+          },
+        }],
+      })
+
+      const res = await unimport.injectImports('const a = ref(1)')
+      expect(res.code).toBe(`import { ref } from 'vue';\nconst a = ref(1)\n// resolved-hook\n// stringified-hook`)
+
+      const onlyComment = await unimport.injectImports('const plain = 1')
+      expect(onlyComment.code).toBe('const plain = 1\n// resolved-hook\n// stringified-hook')
+      expect(onlyComment.s.hasChanged()).toBe(true)
+    })
+
+    it('isolates returned result.imports entries from the cached import map on the no-resolver path', async () => {
+      const unimport = createVueUnimport()
+      const first = await unimport.injectImports('ref(1)')
+      first.imports[0].from = 'mutated-source'
+
+      const second = await unimport.injectImports('ref(2)')
+      expect(second.code).toBe(`import { ref } from 'vue';\nref(2)`)
+      expect(second.imports[0].from).toBe('vue')
+    })
+
+    it('preserves named bindings in mixed default + named virtual imports', async () => {
+      const unimport = createVueUnimport({ virtualImports: ['#imports'] })
+      const code = `import unused, { ref } from '#imports'\nref(1)`
+      expect((await unimport.injectImports(code)).code)
+        .toBe(`import { ref } from 'vue';\nref(1)`)
+    })
+
+    it('accepts `from` as a default import binding without injecting a duplicate', async () => {
+      const unimport = createUnimport({
+        imports: [{ name: 'from', from: 'rxjs' }],
+      })
+      const code = `import from from 'pkg'\nfrom()`
+      expect((await unimport.injectImports(code)).code).toBe(code)
+    })
+
+    it('treats `of` as a keyword only inside for...of headers so `of()` auto-imports', async () => {
+      const unimport = createUnimport({
+        imports: [{ name: 'of', from: 'rxjs' }],
+      })
+      expect((await unimport.injectImports('const stream = of(1)')).code)
+        .toBe(`import { of } from 'rxjs';\nconst stream = of(1)`)
+      expect((await unimport.injectImports('for (const item of items) { console.log(item) }')).code)
+        .toBe('for (const item of items) { console.log(item) }')
+    })
+
+    it('filters many sibling shadowed blocks without quadratic scanning', async () => {
+      const unimport = createVueUnimport()
+      const blocks = '{ let ref = 1; ref; }\n'.repeat(2000)
+      const code = `${blocks}ref()`
+      const result = await unimport.injectImports(code)
+      expect(result.imports.map(i => i.name)).toEqual(['ref'])
+      expect(result.code.startsWith(`import { ref } from 'vue';\n`)).toBe(true)
+    })
+
+    it('does not merge imports into regex literals after control conditions in standalone addImportToCode', () => {
+      const code = `if (ok) /import { other } from 'vue'/.test(s)\nref()`
+      const res = addImportToCode(code, [{ name: 'ref', from: 'vue' }], false, true)
+      expect(res.code).toBe(`import { ref } from 'vue';\n${code}`)
+
+      const codeAfterReturn = `function f() { return /import { other } from 'vue'/ }\nref()`
+      const res2 = addImportToCode(codeAfterReturn, [{ name: 'ref', from: 'vue' }], false, true)
+      expect(res2.code).toBe(`import { ref } from 'vue';\n${codeAfterReturn}`)
+    })
+
+    it('honors caller-supplied strippedCode mask when selecting merge targets in addImportToCode', () => {
+      const first = `import { a } from 'vue'`
+      const second = `import { b } from 'vue'`
+      const code = `${first}\n${second}\nref()`
+      const masked = `${' '.repeat(first.length)}\n${second}\nref()`
+      const res = addImportToCode(
+        code,
+        [{ name: 'ref', from: 'vue' }],
+        false,
+        true,
+        false,
+        Number.POSITIVE_INFINITY,
+        undefined,
+        undefined,
+        masked,
+      )
+      expect(res.code).toBe(`${first}\nimport { ref, b } from 'vue'\nref()`)
+    })
+
+    it('grows the sourcemap buffer cleanly on large emitted mappings and matches MagicString', () => {
+      // Exceeds initial 64 KiB VLQ buffer (~120 KiB of mappings)
+      const largePunct = `${'()[]{}.,;+-*/= '.repeat(1800)}\n`.repeat(2)
+      const prefix = `import { ref } from 'vue';\n`
+      const expected = new MagicString(largePunct).prepend(prefix).generateMap({ hires: 'boundary', source: '/src/big.ts' })
+      const actual = generatePrependBoundarySourceMap(largePunct, prefix, '/src/big.ts')
+      expect(actual.mappings).toBe(expected.mappings)
+
+      // Large single ASCII word emits only a tiny mapping (no oversized allocation)
+      const hugeWord = `const s = "${'a'.repeat(500_000)}"\n`
+      const expectedWord = new MagicString(hugeWord).prepend(prefix).generateMap({ hires: 'boundary', source: '/src/word.ts' })
+      const actualWord = generatePrependBoundarySourceMap(hugeWord, prefix, '/src/word.ts')
+      expect(actualWord.mappings).toBe(expectedWord.mappings)
+    })
+  })
 })
 
 describe('generatePrependBoundarySourceMap parity with MagicString', () => {

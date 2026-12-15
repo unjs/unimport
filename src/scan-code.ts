@@ -45,6 +45,10 @@ export function setImportMapFilter(map: Map<string, Import>, filter: ImportMapFi
   importMapFilterCache.set(map, filter)
 }
 
+export function invalidateImportMapFilter(map: Map<string, Import>) {
+  importMapFilterCache.delete(map)
+}
+
 export function getImportMapFilter(map: Map<string, Import>): ImportMapFilter {
   let filter = importMapFilterCache.get(map)
   if (!filter) {
@@ -594,10 +598,8 @@ function tryParseStaticImport(
           return null
         const ch = code.charCodeAt(i)
         if (ch === 125) {
-          if (namedBraceEnd !== -1) {
-            namedStart = braceStart + 1
-            namedEnd = i
-          }
+          namedStart = braceStart + 1
+          namedEnd = i
           i++
           break
         }
@@ -682,7 +684,7 @@ function tryParseStaticImport(
 
     if (isIdentStart(c)) {
       const idEnd = scanIdentEnd(code, i, len)
-      if (matchWord(code, i, idEnd, 'from')) {
+      if (!firstClause && matchWord(code, i, idEnd, 'from')) {
         const afterFrom = skipWsAndComments(code, idEnd, len)
         const qc = code.charCodeAt(afterFrom)
         if (qc === 39 || qc === 34) {
@@ -2039,8 +2041,8 @@ export function scanCode(
           break
         }
 
-        case 111: { // of
-          if (idLen === 2 && code.charCodeAt(idStart + 1) === 102) {
+        case 111: { // of (contextual keyword only inside `for (... of ...)`)
+          if (idLen === 2 && code.charCodeAt(idStart + 1) === 102 && parenTop > 0 && pKind[parenTop - 1] === PAREN_FOR) {
             prevKind = K_KW_REGEX_ONLY
             prevEnd = idEnd
             handledKw = true
@@ -2728,17 +2730,52 @@ export function scanCode(
       if (!shadowed)
         occurrenceMap.set(name, occ)
     }
-    else {
+    else if (scopes.length === 1) {
+      const scStart = scopes[0].start
+      const scEnd = scopes[0].end
       for (let m = 0; m < occ.length; m++) {
         const pos = occ[m]
-        let shadowed = false
-        for (let k = 0; k < scopes.length; k++) {
-          if (pos >= scopes[k].start && pos <= scopes[k].end) {
-            shadowed = true
-            break
-          }
+        if (pos < scStart || pos > scEnd) {
+          occurrenceMap.set(name, pos)
+          break
         }
-        if (!shadowed) {
+      }
+    }
+    else {
+      // Normalize shadow ranges once and run an O(M + K) two-pointer sweep
+      const sortedScopes = scopes.slice().sort((a, b) => a.start - b.start || a.end - b.end)
+      const merged: Scope[] = []
+      let curStart = sortedScopes[0].start
+      let curEnd = sortedScopes[0].end
+      for (let k = 1; k < sortedScopes.length; k++) {
+        const sc = sortedScopes[k]
+        if (sc.start <= curEnd) {
+          if (sc.end > curEnd)
+            curEnd = sc.end
+        }
+        else {
+          merged.push({ start: curStart, end: curEnd })
+          curStart = sc.start
+          curEnd = sc.end
+        }
+      }
+      merged.push({ start: curStart, end: curEnd })
+
+      let sorted = true
+      for (let m = 1; m < occ.length; m++) {
+        if (occ[m] < occ[m - 1]) {
+          sorted = false
+          break
+        }
+      }
+      const positions = sorted ? occ : occ.slice().sort((a, b) => a - b)
+
+      let si = 0
+      for (let m = 0; m < positions.length; m++) {
+        const pos = positions[m]
+        while (si < merged.length && merged[si].end < pos)
+          si++
+        if (si >= merged.length || pos < merged[si].start) {
           occurrenceMap.set(name, pos)
           break
         }
@@ -2763,6 +2800,7 @@ export function scanStaticImports(code: string): ScannedStaticImport[] {
   const len = code.length
   const result: ScannedStaticImport[] = []
   let tplTop = 0
+  let parenTop = 0
   let braceDepth = 0
   let prevKind = K_START
   let prevEnd = 0
@@ -2783,14 +2821,48 @@ export function scanStaticImports(code: string): ScannedStaticImport[] {
     if ((c < 128 && IDENT_START[c]) || (c >= 128 && isIdentStart(c))) {
       const idStart = i
       const idEnd = scanIdentEnd(code, i, len)
+      const idLen = idEnd - idStart
       i = idEnd
-      if (prevKind !== K_DOT && c === 105 && idEnd - idStart === 6 && matchWord(code, idStart, idEnd, 'import')) {
-        const parsed = tryParseStaticImport(code, idStart, idEnd, len, null, null, null, false)
-        if (parsed) {
-          result.push(parsed.imp)
-          i = parsed.nextPos
-          prevKind = K_SEMI
+      if (prevKind !== K_DOT) {
+        if (c === 105 && idLen === 6 && matchWord(code, idStart, idEnd, 'import')) {
+          const parsed = tryParseStaticImport(code, idStart, idEnd, len, null, null, null, false)
+          if (parsed) {
+            result.push(parsed.imp)
+            i = parsed.nextPos
+            prevKind = K_SEMI
+            prevEnd = i
+            continue
+          }
+        }
+        if (
+          (c === 105 && idLen === 2 && code.charCodeAt(idStart + 1) === 102) // if
+          || (c === 102 && idLen === 3 && code.charCodeAt(idStart + 1) === 111 && code.charCodeAt(idStart + 2) === 114) // for
+          || (c === 119 && ((idLen === 5 && matchWord(code, idStart, idEnd, 'while')) || (idLen === 4 && matchWord(code, idStart, idEnd, 'with'))))
+        ) {
+          // Handle `for await (`
+          if (c === 102) {
+            const np = skipWsAndComments(code, idEnd, len)
+            if (np < len && code.charCodeAt(np) === 97 && matchWord(code, np, scanIdentEnd(code, np, len), 'await'))
+              i = np + 5
+          }
+          prevKind = K_KW_CONTROL
           prevEnd = i
+          continue
+        }
+        if (
+          (c === 114 && idLen === 6 && matchWord(code, idStart, idEnd, 'return'))
+          || (c === 116 && ((idLen === 5 && matchWord(code, idStart, idEnd, 'throw')) || (idLen === 6 && matchWord(code, idStart, idEnd, 'typeof'))))
+          || (c === 99 && idLen === 4 && matchWord(code, idStart, idEnd, 'case'))
+          || (c === 101 && idLen === 4 && matchWord(code, idStart, idEnd, 'else'))
+          || (c === 100 && ((idLen === 2 && code.charCodeAt(idStart + 1) === 111) || (idLen === 6 && matchWord(code, idStart, idEnd, 'delete'))))
+          || (c === 118 && idLen === 4 && matchWord(code, idStart, idEnd, 'void'))
+          || (c === 110 && idLen === 3 && code.charCodeAt(idStart + 1) === 101 && code.charCodeAt(idStart + 2) === 119)
+          || (c === 97 && idLen === 5 && matchWord(code, idStart, idEnd, 'await'))
+          || (c === 121 && idLen === 5 && matchWord(code, idStart, idEnd, 'yield'))
+          || (c === 105 && ((idLen === 2 && code.charCodeAt(idStart + 1) === 110) || (idLen === 10 && matchWord(code, idStart, idEnd, 'instanceof'))))
+        ) {
+          prevKind = K_KW_EXPR_ONLY
+          prevEnd = idEnd
           continue
         }
       }
@@ -2904,9 +2976,15 @@ export function scanStaticImports(code: string): ScannedStaticImport[] {
         prevKind = K_DOT
         prevEnd = i
         continue
+      case 40:
+        parenKindArr[parenTop++] = prevKind === K_KW_CONTROL ? PAREN_CTRL : PAREN_EXPR
+        i++
+        prevKind = K_REGEX_PUNCT
+        prevEnd = i
+        continue
       case 41:
         i++
-        prevKind = K_RPAREN_EXPR
+        prevKind = parenTop > 0 && parenKindArr[--parenTop] === PAREN_CTRL ? K_RPAREN_CTRL : K_RPAREN_EXPR
         prevEnd = i
         continue
       case 93:
@@ -2958,6 +3036,15 @@ function stringifyImportAliasLocal(item: Import, isCJS = false) {
       : `${item.name} as ${item.as}`
 }
 
+function hasNonWhitespace(str: string, start: number, end: number): boolean {
+  const limit = Math.min(end, str.length)
+  for (let i = start; i < limit; i++) {
+    if (!isWhitespace(str.charCodeAt(i)))
+      return true
+  }
+  return false
+}
+
 export function addImportToCodeInternal(
   code: string | MagicString,
   imports: Import[],
@@ -2968,6 +3055,7 @@ export function addImportToCodeInternal(
   onResolved?: (imports: Import[]) => void | Import[],
   onStringified?: (str: string, imports: Import[]) => void | string,
   preScannedStaticImports?: ScannedStaticImport[],
+  strippedMask?: string,
 ): InternalMagicStringResult {
   let s: MagicString | undefined = typeof code === 'string' ? undefined : code
   const original = s ? s.original : (code as string)
@@ -2989,12 +3077,20 @@ export function addImportToCodeInternal(
   }
 
   let _staticImports = preScannedStaticImports
+  function getStaticImports(): ScannedStaticImport[] {
+    if (!_staticImports) {
+      const scanned = scanStaticImports(original)
+      _staticImports = strippedMask !== undefined
+        ? scanned.filter(imp => hasNonWhitespace(strippedMask, imp.start, imp.end))
+        : scanned
+    }
+    return _staticImports
+  }
+
   let newImports: Import[] = []
 
   if (imports.length > 0 && mergeExisting && !isCJS) {
-    if (!_staticImports)
-      _staticImports = scanStaticImports(original)
-    const existingImports = _staticImports
+    const existingImports = getStaticImports()
     let mergeMap: Map<ScannedStaticImport, Import[]> | undefined
 
     for (let idx = 0; idx < imports.length; idx++) {
@@ -3044,11 +3140,10 @@ export function addImportToCodeInternal(
   if (newEntries) {
     let insertionIndex = 0
     if (injectAtLast && firstOccurrence > 0) {
-      if (!_staticImports)
-        _staticImports = scanStaticImports(original)
-      for (let j = _staticImports.length - 1; j >= 0; j--) {
-        if (_staticImports[j].end <= firstOccurrence) {
-          insertionIndex = _staticImports[j].end
+      const existingImports = getStaticImports()
+      for (let j = existingImports.length - 1; j >= 0; j--) {
+        if (existingImports[j].end <= firstOccurrence) {
+          insertionIndex = existingImports[j].end
           break
         }
       }
@@ -3114,18 +3209,29 @@ for (let i = 0; i < 64; i++)
 const HAS_BUFFER = typeof Buffer !== 'undefined'
 const textDecoder = HAS_BUFFER ? null : new TextDecoder('latin1')
 
-// eslint-disable-next-line node/prefer-global/buffer
-let vlqBuf: Uint8Array = HAS_BUFFER ? Buffer.allocUnsafe(65536) : new Uint8Array(65536)
+const INITIAL_VLQ_BUF = 65536
+const MAX_RETAINED_VLQ_BUF = 256 * 1024 // 256 KiB retained between files
+const MAX_VLQ_BUF = 0x1FFFFFE8 // ~512 MiB (V8 max string length)
 
-function ensureVlqBuf(minSize: number): Uint8Array {
-  if (vlqBuf.length < minSize) {
-    let nextSize = vlqBuf.length
-    while (nextSize < minSize)
-      nextSize <<= 1
-    // eslint-disable-next-line node/prefer-global/buffer
-    vlqBuf = HAS_BUFFER ? Buffer.allocUnsafe(nextSize) : new Uint8Array(nextSize)
+function allocVlqBuf(size: number): Uint8Array {
+  // eslint-disable-next-line node/prefer-global/buffer
+  return HAS_BUFFER ? Buffer.allocUnsafe(size) : new Uint8Array(size)
+}
+
+let vlqBuf: Uint8Array = allocVlqBuf(INITIAL_VLQ_BUF)
+
+function growVlqBuf(current: Uint8Array, used: number, minSize: number): Uint8Array {
+  if (minSize > MAX_VLQ_BUF)
+    throw new RangeError(`[unimport] sourcemap mappings exceed maximum buffer size (${MAX_VLQ_BUF} bytes)`)
+  let nextSize = current.length
+  while (nextSize < minSize) {
+    const doubled = nextSize * 2
+    nextSize = doubled > MAX_VLQ_BUF ? MAX_VLQ_BUF : doubled
   }
-  return vlqBuf
+  const next = allocVlqBuf(nextSize)
+  if (used > 0)
+    next.set(current.subarray(0, used), 0)
+  return next
 }
 
 function writeVLQ(buf: Uint8Array, pos: number, value: number): number {
@@ -3185,7 +3291,10 @@ export function generatePrependBoundarySourceMap(
   if (len === 0)
     return new PrependSourceMap(normalizedSource, prependLines > 0 ? ';'.repeat(prependLines) : '')
 
-  const buf = ensureVlqBuf(prependLines + len * 16)
+  // Start with the reusable buffer (growing only as segments are actually emitted).
+  let buf = vlqBuf
+  if (prependLines + 32 > buf.length)
+    buf = growVlqBuf(buf, 0, prependLines + 32)
   let pos = 0
   for (let i = 0; i < prependLines; i++)
     buf[pos++] = 59
@@ -3200,6 +3309,8 @@ export function generatePrependBoundarySourceMap(
   for (let i = 0; i < len; i++) {
     const c = original.charCodeAt(i)
     if (c === 10) {
+      if (pos + 1 > buf.length)
+        buf = growVlqBuf(buf, pos, pos + 1)
       buf[pos++] = 59
       origLine++
       col = 0
@@ -3218,6 +3329,10 @@ export function generatePrependBoundarySourceMap(
     else {
       inWord = false
     }
+
+    // Worst-case single segment is 16 ASCII bytes (',' + 6B VLQ + 'AA' + 6B VLQ)
+    if (pos + 24 > buf.length)
+      buf = growVlqBuf(buf, pos, pos + 24)
 
     if (!lineHasSeg) {
       buf[pos++] = 65
@@ -3263,6 +3378,10 @@ export function generatePrependBoundarySourceMap(
     // eslint-disable-next-line node/prefer-global/buffer
     ? (buf as Buffer).toString('latin1', 0, pos)
     : textDecoder!.decode(buf.subarray(0, pos))
+
+  // Retain only reasonably-sized buffers between files; let oversized allocations be GC'd
+  if (buf.length <= MAX_RETAINED_VLQ_BUF)
+    vlqBuf = buf
 
   return new PrependSourceMap(normalizedSource, mappings)
 }

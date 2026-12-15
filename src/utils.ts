@@ -387,7 +387,7 @@ export function addImportToCode(
   firstOccurrence = Number.POSITIVE_INFINITY,
   onResolved?: (imports: Import[]) => void | Import[],
   onStringified?: (str: string, imports: Import[]) => void | string,
-  _strippedCode?: string,
+  strippedCode?: string,
 ): MagicStringResult {
   return addImportToCodeInternal(
     code,
@@ -398,6 +398,8 @@ export function addImportToCode(
     firstOccurrence,
     onResolved,
     onStringified,
+    undefined,
+    strippedCode,
   )
 }
 

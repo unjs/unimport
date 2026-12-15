@@ -23,6 +23,7 @@ import {
   buildImportMapFilter,
   getImportMapFilter,
   hasAnyImportCandidate,
+  invalidateImportMapFilter,
   SCANNED_STATIC_IMPORTS,
   setImportMapFilter,
   TRANSFORM_META,
@@ -122,7 +123,26 @@ export function createUnimport(opts: Partial<UnimportOptions>): Unimport {
 function createInternalContext(opts: Partial<UnimportOptions>) {
   // Cache for combine imports
   let _combinedImports: Import[] | undefined
-  const _map = new Map()
+  let updatingMap = false
+  const _map = new Map<string, Import>()
+  const _rawSet = _map.set.bind(_map)
+  const _rawDelete = _map.delete.bind(_map)
+  const _rawClear = _map.clear.bind(_map)
+  _map.set = (key, value) => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    return _rawSet(key, value)
+  }
+  _map.delete = (key) => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    return _rawDelete(key)
+  }
+  _map.clear = () => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    _rawClear()
+  }
 
   const addons = configureAddons(opts)
 
@@ -216,10 +236,16 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
       imports = imports.filter(i => !i.disabled)
 
       // Create map
-      _map.clear()
-      for (const _import of imports) {
-        if (!_import.type)
-          _map.set(_import.as ?? _import.name, _import)
+      updatingMap = true
+      try {
+        _rawClear()
+        for (const _import of imports) {
+          if (!_import.type)
+            _rawSet(_import.as ?? _import.name, _import)
+        }
+      }
+      finally {
+        updatingMap = false
       }
       setImportMapFilter(_map, buildImportMapFilter(_map))
 
@@ -334,20 +360,21 @@ async function injectImports(
     log(`[unimport] ${imports.length} imports detected in "${id}"${imports.length ? `: ${imports.map(i => i.name).join(', ')}` : ''}`)
   }
 
+  if (hasResolvedHook || hasStringifiedHook)
+    s ??= new MagicString(original)
+
   const onResolved = hasResolvedHook
     ? (imps: Import[]) => {
-        s ??= new MagicString(original)
         for (const addon of addons)
-          imps = addon.injectImportsResolved?.call(ctx, imps, s, id) ?? imps
+          imps = addon.injectImportsResolved?.call(ctx, imps, s!, id) ?? imps
         return imps
       }
     : undefined
 
   const onStringified = hasStringifiedHook
     ? (str: string, imps: Import[]) => {
-        s ??= new MagicString(original)
         for (const addon of addons)
-          str = addon.injectImportsStringified?.call(ctx, str, imps, s, id) ?? str
+          str = addon.injectImportsStringified?.call(ctx, str, imps, s!, id) ?? str
         return str
       }
     : undefined
@@ -405,20 +432,16 @@ function canSkipImportDetectionSync(
 
 function filterImportsSync(imports: Import[], id: string | undefined): Import[] {
   if (imports.length === 0)
-    return imports
-  let filtered: Import[] | undefined
+    return []
+  const out: Import[] = []
   for (let idx = 0; idx < imports.length; idx++) {
     const i = imports[idx]
     const from = i.from
-    if (from === id || !from || from === '.') {
-      if (!filtered)
-        filtered = imports.slice(0, idx)
-    }
-    else if (filtered) {
-      filtered.push(i)
-    }
+    if (from === id || !from || from === '.')
+      continue
+    out.push({ ...i })
   }
-  return filtered ?? imports
+  return out
 }
 
 async function resolveImports(ctx: UnimportContext, imports: Import[], id: string | undefined) {
