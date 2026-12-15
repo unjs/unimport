@@ -27,7 +27,7 @@ let detector: Detector | undefined
 let detectorPromise: Promise<Detector> | undefined
 
 async function loadDetector(): Promise<Detector> {
-  const paths = [import.meta.url]
+  const paths = [new URL('.', import.meta.url).href]
   let parseSync: ParseSync | undefined
   let useRawTransfer = false
   let oxcError: unknown

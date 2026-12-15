@@ -88,4 +88,37 @@ export default ref(() => {})
         export default ref(() => {})"
       `)
   })
+
+  it('dynamic imports registered without awaiting', async () => {
+    const componentsCtx = createUnimport({
+      imports: [{ name: 'componentNames', from: '#build/component-names' }],
+      virtualImports: ['#components'],
+      injectAtEnd: true,
+    })
+
+    await componentsCtx.getImportMap()
+
+    void componentsCtx.modifyDynamicImports((imports) => {
+      imports.length = 0
+      imports.push(
+        { name: 'default', as: 'Icon', from: '/components/Icon.vue' },
+        { name: 'default', as: 'LazyIcon', from: '/components/Icon.vue?nuxt_component=async' },
+      )
+      return imports
+    })
+
+    const fixture = `
+import { defineNuxtPlugin } from '#app/nuxt'
+import { LazyIcon } from '#components'
+console.log(LazyIcon)
+`.trim()
+
+    expect((await componentsCtx.injectImports(fixture, 'components.plugin.mjs', { autoImport: false, transformVirtualImports: true })).code)
+      .toMatchInlineSnapshot(`
+        "import { defineNuxtPlugin } from '#app/nuxt'
+
+        import LazyIcon from '/components/Icon.vue?nuxt_component=async';
+        console.log(LazyIcon)"
+      `)
+  })
 })

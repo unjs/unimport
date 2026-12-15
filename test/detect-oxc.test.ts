@@ -1,4 +1,6 @@
 import type { Program } from 'estree'
+import { statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { parseSync as parseWithOxc, rawTransferSupported } from 'oxc-parser'
 import { parseSync as parseWithRolldown } from 'rolldown/utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -415,6 +417,38 @@ describe('detect-oxc loader and fallbacks', () => {
     const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts?v=1')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(parseCalls).toEqual([{ sourceType: 'module', experimentalRawTransfer: true }])
+  })
+
+  it('resolves packages from the directory of the detector module', async () => {
+    vi.resetModules()
+    const recordedPaths: string[][] = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string, options?: { paths?: string[] }) => {
+        recordedPaths.push(options?.paths ?? [])
+        return name === 'oxc-parser'
+      },
+      resolveModule: () => undefined,
+      importModule: async () => ({
+        parseSync: (filename: string, code: string) => parseWithOxc(filename, code, { sourceType: 'module' }),
+      }),
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts')
+
+    expect(recordedPaths.length).toBeGreaterThan(0)
+    for (const paths of recordedPaths) {
+      const searchUrl = new URL(paths[0])
+      expect(searchUrl.protocol).toBe('file:')
+      expect(searchUrl.pathname.endsWith('/')).toBe(true)
+      expect(statSync(fileURLToPath(searchUrl)).isDirectory()).toBe(true)
+    }
   })
 
   it('skips experimentalRawTransfer when rawTransferSupported is absent or false', async () => {
