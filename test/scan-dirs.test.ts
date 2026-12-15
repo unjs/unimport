@@ -299,7 +299,7 @@ describe('scan-dirs', () => {
       await rm(root, { recursive: true, force: true })
     })
 
-    for (const dirName of ['my (project)', 'a [x] b', 'c {y} z']) {
+    for (const dirName of ['my (project)', 'a [x] b', 'c {y} z', 'd +(e) f']) {
       it(`scans a directory named ${JSON.stringify(dirName)}`, async () => {
         const dir = join(root, dirName, 'composables')
         await mkdir(dir, { recursive: true })
@@ -318,6 +318,25 @@ describe('scan-dirs', () => {
 
       const exports = await scanDirExports([dir], { cwd: projectRoot })
       expect(exports.map(i => i.as)).toContain('fooBar')
+    })
+
+    it('supports wildcard and exclude globs inside directories with glob-special characters', async () => {
+      const projectRoot = join(root, 'nested [app]')
+      const dir = join(projectRoot, 'composables')
+      const subDir = join(dir, 'sub')
+      const excludedDir = join(dir, 'excluded')
+      await mkdir(subDir, { recursive: true })
+      await mkdir(excludedDir, { recursive: true })
+      await writeFile(join(dir, 'root.ts'), 'export const fromRoot = 1\nexport type RootType = string\n')
+      await writeFile(join(subDir, 'nested.ts'), 'export const fromSub = 1\n')
+      await writeFile(join(excludedDir, 'ignored.ts'), 'export const fromExcluded = 1\n')
+
+      const exports = await scanDirExports([join(dir, '**'), `!${excludedDir}`], { cwd: projectRoot })
+      const names = exports.map(i => i.as)
+      expect(names).toContain('fromRoot')
+      expect(names).toContain('RootType')
+      expect(names).toContain('fromSub')
+      expect(names).not.toContain('fromExcluded')
     })
   })
 
