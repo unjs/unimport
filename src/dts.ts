@@ -26,50 +26,74 @@ function isGreaterFromColon(a: string, b: string, d: number) {
 }
 
 function msdSortImportsColon(arr: Import[], lo: number, hi: number, d: number) {
-  if (hi - lo <= 16) {
-    for (let i = lo + 1; i <= hi; i++) {
-      const x = arr[i]
-      const kx = x.as!
-      let j = i - 1
-      while (j >= lo && isGreaterFromColon(arr[j].as!, kx, d)) {
-        arr[j + 1] = arr[j]
-        j--
+  while (hi - lo > 16) {
+    const v = charCodeAtColon(arr[(lo + hi) >> 1].as!, d)
+    let lt = lo
+    let gt = hi
+    let i = lo
+    while (i <= gt) {
+      const t = charCodeAtColon(arr[i].as!, d)
+      if (t < v) {
+        const tmp = arr[lt]
+        arr[lt] = arr[i]
+        arr[i] = tmp
+        lt++
+        i++
       }
-      arr[j + 1] = x
+      else if (t > v) {
+        const tmp = arr[i]
+        arr[i] = arr[gt]
+        arr[gt] = tmp
+        gt--
+      }
+      else {
+        i++
+      }
     }
-    return
-  }
 
-  const v = charCodeAtColon(arr[(lo + hi) >> 1].as!, d)
-  let lt = lo
-  let gt = hi
-  let i = lo
-  while (i <= gt) {
-    const t = charCodeAtColon(arr[i].as!, d)
-    if (t < v) {
-      const tmp = arr[lt]
-      arr[lt] = arr[i]
-      arr[i] = tmp
-      lt++
-      i++
+    const leftLen = lt - lo
+    const midLen = v >= 0 ? gt - lt + 1 : 0
+    const rightLen = hi - gt
+
+    // Iterate on the largest partition so call stack depth stays O(log n)
+    // even for arbitrarily long shared alias prefixes.
+    if (midLen >= leftLen && midLen >= rightLen) {
+      if (leftLen > 1)
+        msdSortImportsColon(arr, lo, lt - 1, d)
+      if (rightLen > 1)
+        msdSortImportsColon(arr, gt + 1, hi, d)
+      if (midLen <= 1)
+        return
+      lo = lt
+      hi = gt
+      d++
     }
-    else if (t > v) {
-      const tmp = arr[i]
-      arr[i] = arr[gt]
-      arr[gt] = tmp
-      gt--
+    else if (leftLen >= rightLen) {
+      if (midLen > 1)
+        msdSortImportsColon(arr, lt, gt, d + 1)
+      if (rightLen > 1)
+        msdSortImportsColon(arr, gt + 1, hi, d)
+      hi = lt - 1
     }
     else {
-      i++
+      if (leftLen > 1)
+        msdSortImportsColon(arr, lo, lt - 1, d)
+      if (midLen > 1)
+        msdSortImportsColon(arr, lt, gt, d + 1)
+      lo = gt + 1
     }
   }
 
-  if (lo < lt - 1)
-    msdSortImportsColon(arr, lo, lt - 1, d)
-  if (v >= 0 && lt < gt)
-    msdSortImportsColon(arr, lt, gt, d + 1)
-  if (gt + 1 < hi)
-    msdSortImportsColon(arr, gt + 1, hi, d)
+  for (let i = lo + 1; i <= hi; i++) {
+    const x = arr[i]
+    const kx = x.as!
+    let j = i - 1
+    while (j >= lo && isGreaterFromColon(arr[j].as!, kx, d)) {
+      arr[j + 1] = arr[j]
+      j--
+    }
+    arr[j + 1] = x
+  }
 }
 
 /**
@@ -124,14 +148,20 @@ export function sortImportsByAsColon(imports: Import[]): Import[] | null {
 
   const sorted = new Array<Import>(n) // eslint-disable-line unicorn/no-new-array
   let pos = 0
-  for (let u = 0; u < used.length; u++) {
-    const bucket = ASCII_BUCKETS[used[u]]
-    const len = bucket.length
-    if (len > 1 && used[u] !== 58)
-      msdSortImportsColon(bucket, 0, len - 1, 1)
-    for (let i = 0; i < len; i++)
-      sorted[pos++] = bucket[i]
-    bucket.length = 0
+  try {
+    for (let u = 0; u < used.length; u++) {
+      const bucket = ASCII_BUCKETS[used[u]]
+      const len = bucket.length
+      if (len > 1 && used[u] !== 58)
+        msdSortImportsColon(bucket, 0, len - 1, 1)
+      for (let i = 0; i < len; i++)
+        sorted[pos++] = bucket[i]
+      bucket.length = 0
+    }
+  }
+  finally {
+    for (let u = 0; u < used.length; u++)
+      ASCII_BUCKETS[used[u]].length = 0
   }
 
   if (other) {

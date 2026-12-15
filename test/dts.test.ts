@@ -529,3 +529,17 @@ it('should strip supported file extensions accurately', () => {
   expect(stripFileExtension('/a/b/data.json')).toBe('/a/b/data.json')
   expect(stripFileExtension('.ts')).toBe('')
 })
+
+it('should handle very long shared alias prefixes without exhausting the call stack', () => {
+  const prefix = 'a'.repeat(20_000)
+  const imports = Array.from({ length: 24 }, (_, idx) => {
+    const suffix = String(23 - idx).padStart(2, '0')
+    const name = `${prefix}${suffix}`
+    return { name, as: name, from: 'long-prefix-pkg' }
+  })
+
+  const items = toTypeDeclarationItems(imports)
+  expect(items).toEqual([...items].sort())
+  expect(items[0]).toContain(`${prefix}00`)
+  expect(items[23]).toContain(`${prefix}23`)
+})

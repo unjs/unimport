@@ -132,9 +132,9 @@ function createVueDirectiveCorpus(fileCount = 100, directiveCount = 30) {
       code: [
         `import { resolveDirective as _resolveDirective, withDirectives as _withDirectives, openBlock as _openBlock, createElementBlock as _createElementBlock } from "vue"`,
         `export function render(_ctx, _cache) {`,
-        `  const _directive_a = _resolveDirective("custom-dir-${d1}")`,
-        `  const _directive_b = _resolveDirective("custom-dir-${d2}")`,
-        `  const _directive_c = _resolveDirective("custom-dir-${d3}")`,
+        `  const _directive_a = _resolveDirective("custom-dir${d1}")`,
+        `  const _directive_b = _resolveDirective("custom-dir${d2}")`,
+        `  const _directive_c = _resolveDirective("custom-dir${d3}")`,
         `  return _withDirectives((_openBlock(), _createElementBlock("div", null, null, 512)), [`,
         `    [_directive_a],`,
         `    [_directive_b],`,
@@ -349,6 +349,9 @@ async function main() {
       addons: { vueDirectives: true },
     })
     await ctx.init()
+    const sample = await ctx.injectImports(vueDirectiveCorpus[0].code, vueDirectiveCorpus[0].id, { autoImport: false })
+    if (sample.code.includes('_resolveDirective(') || !sample.code.includes('/project/src/directives/'))
+      throw new Error('W4e benchmark sanity check failed: expected directives to be rewritten')
     results.push(await runBench(
       'W4e: vueDirectivesAddon transform (100 SFCs)',
       async () => {
