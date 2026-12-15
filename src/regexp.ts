@@ -7,10 +7,13 @@ export const RE_EXCLUDE = [
   // defined as function
   /\bfunction\s*([\w$]+)\s*\(/g,
   // defined as class
-  /\bclass\s*([\w$]+)\s*\{/g,
-  // defined as local variable (including for-of/for-in loop declarations)
+  /\bclass\s+([\w$]+)/g,
+  // defined as local variable (including for-of/for-in loop declarations).
+  // A TypeScript annotation (`const { a }: Props = ...`) is matched outside the
+  // captured group, so a destructuring pattern ends at its own closing bracket
+  // instead of stretching to a later `]`/`}` that happens to precede `=`.
   // eslint-disable-next-line regexp/no-super-linear-backtracking
-  /\b(?:const|let|var)\s+?(\[.*?\]|\{.*?\}|.+?)\s*?(?:[=;\n]|\bof\b|\bin\b)/gs,
+  /\b(?:const|let|var)\s+?(\[.*?\]|\{.*?\}|.+?)\s*?(?::[^=;\n]*)?(?:[=;\n]|\bof\b|\bin\b)/gs,
 ]
 
 export const RE_IMPORT_AS = /^.*\sas\s+/
@@ -22,7 +25,7 @@ export const RE_SEPARATOR = /[,[\]{}\n]|\b(?:import|export)\b/g
  *                         ↓             ↓             ↓             ↓         |       |
  */
 // eslint-disable-next-line regexp/no-super-linear-backtracking
-export const RE_MATCH = /(^|\.\.\.|(?:\bcase|\?)\s+|[^\w$/)]|\bextends\s+)([\w$]+)\s*(?=[.()[\]}:;?+\-*&|`<>,\n]|\b(?:instanceof|in)\b|$|(?<=extends\s+\w+)\s+\{)/g
+export const RE_MATCH = /(^|\.\.\.|(?:\bcase|\?)\s+|[^\w$/)]|\bextends\s+)([\w$]+)\s*(?=[.()[\]}:;?+\-*&|`<>,\n%/^~]|[!=]=|\b(?:instanceof|in)\b|$|(?<=extends\s+\w+)\s+\{)/g
 
 // eslint-disable-next-line regexp/no-super-linear-backtracking
 const RE_REGEX = /\/\S*?(?<!\\)(?<!\[[^\]]*)\/[gimsuy]*/g
