@@ -1,3 +1,4 @@
+import MagicString from 'magic-string'
 import { describe, expect, it } from 'vitest'
 import Unimport from '../src/unplugin'
 
@@ -52,5 +53,27 @@ describe('unplugin', () => {
 
   it('skips files that do not use auto-imports', async () => {
     expect(await transform('export const one = 1;\n')).toBeUndefined()
+  })
+
+  it('matches MagicString generateMap on pure prepend and falls back on non-prepend edits', async () => {
+    const pureResult = await transform(code)
+    const msPure = new MagicString(code)
+    msPure.prepend(`import { helper } from 'my-lib';\n`)
+    expect(pureResult?.map.mappings).toBe(msPure.generateMap({ hires: 'boundary', source: id }).mappings)
+
+    const mergePlugin = Unimport.raw(
+      {
+        imports: [{ name: 'helper', from: 'my-lib' }],
+        mergeExisting: true,
+      },
+      { framework: 'vite', versions: {} },
+    )
+    const hook = mergePlugin.transform
+    const handler = typeof hook === 'function' ? hook : hook!.handler
+    const existingInput = `import { other } from 'my-lib'\nexport const v = helper(other)\n`
+    const mergedResult = await handler.call({} as never, existingInput, id) as { code: string, map: { mappings: string, sources: string[] } }
+    expect(mergedResult.code).toBe(`import { helper, other } from 'my-lib'\nexport const v = helper(other)\n`)
+    expect(mergedResult.map.sources).toEqual([id])
+    expect(Math.max(...segmentsPerLine(mergedResult.map.mappings))).toBeGreaterThan(1)
   })
 })

@@ -1,7 +1,6 @@
-import type { StaticImport } from 'mlly'
 import type { Import, InlinePreset, MagicStringResult, PathFromResolver, ToExportsOptions, TypeDeclarationOptions } from './types'
 import MagicString from 'magic-string'
-import { findStaticImports, parseStaticImport, resolvePathSync } from 'mlly'
+import { resolvePathSync } from 'mlly'
 import { isAbsolute, relative } from 'pathe'
 import {
   compareStrings,
@@ -11,7 +10,7 @@ import {
   sortImportsByAsColon,
   sortTieLines,
 } from './dts'
-import { stripCommentsAndStrings } from './regexp'
+import { addImportToCodeInternal } from './scan-code'
 
 export function defineUnimportPreset(preset: InlinePreset): InlinePreset {
   return preset
@@ -22,8 +21,6 @@ const RE_SAFE_PROPERTY_NAME = /^[a-z$_][\w$]*$/i
 const RE_FILE_EXT = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/i
 const RE_RELATIVE_PATH = /^[./]/
 const RE_DTS_EXT = /\.d\.([cm]?)ts$/i
-const RE_SHEBANG = /^#!.+/
-const RE_IMPORT_BRACE = /^\s*import\s*\{/
 
 function stringifyWith(withValues: Record<string, string>) {
   let withDefs = ''
@@ -576,73 +573,18 @@ export function addImportToCode(
   onStringified?: (str: string, imports: Import[]) => void | string,
   strippedCode?: string,
 ): MagicStringResult {
-  let newImports: Import[] = []
-  const s = getMagicString(code)
-
-  let _staticImports: StaticImport[] | undefined
-
-  function findStaticImportsLazy() {
-    if (!_staticImports) {
-      const stripped = strippedCode ?? stripCommentsAndStrings(s.original)
-      _staticImports = findStaticImports(s.original)
-        .filter(i => Boolean(stripped.slice(i.start, i.end).trim()))
-        .map(i => parseStaticImport(i))
-    }
-    return _staticImports
-  }
-
-  function hasShebang() {
-    return RE_SHEBANG.test(s.original)
-  }
-
-  if (mergeExisting && !isCJS) {
-    const existingImports = findStaticImportsLazy()
-    const map = new Map<StaticImport, Import[]>()
-
-    imports.forEach((i) => {
-      const target = existingImports.find(e => e.specifier === i.from && e.imports.startsWith('{'))
-      if (!target)
-        return newImports.push(i)
-
-      if (!map.has(target))
-        map.set(target, [])
-
-      map.get(target)!.push(i)
-    })
-
-    for (const [target, items] of map.entries()) {
-      const strings = items.map(i => `${stringifyImportAlias(i)}, `)
-      const importLength = target.code.match(RE_IMPORT_BRACE)?.[0]?.length
-      if (importLength)
-        s.appendLeft(target.start + importLength, ` ${strings.join('').trim()}`)
-    }
-  }
-  else {
-    newImports = imports
-  }
-
-  newImports = onResolved?.(newImports) ?? newImports
-
-  let newEntries = stringifyImports(newImports, isCJS)
-  newEntries = onStringified?.(newEntries, newImports) ?? newEntries
-
-  if (newEntries) {
-    const insertionIndex = injectAtLast && firstOccurrence > 0
-      ? findStaticImportsLazy().reverse().find(i => i.end <= firstOccurrence)?.end ?? 0
-      : 0
-
-    if (insertionIndex > 0)
-      s.appendRight(insertionIndex, `\n${newEntries}\n`)
-    else if (hasShebang())
-      s.appendLeft(s.original.indexOf('\n') + 1, `\n${newEntries}\n`)
-    else
-      s.prepend(`${newEntries}\n`)
-  }
-
-  return {
-    s,
-    get code() { return s.toString() },
-  }
+  return addImportToCodeInternal(
+    code,
+    imports,
+    isCJS,
+    mergeExisting,
+    injectAtLast,
+    firstOccurrence,
+    onResolved,
+    onStringified,
+    undefined,
+    strippedCode,
+  )
 }
 
 export function normalizeImports(imports: Import[]): Import[] {

@@ -1,4 +1,5 @@
-import type MagicString from 'magic-string'
+import type { InternalDetectImportResult } from './detect-regex'
+import type { InternalMagicStringResult } from './scan-code'
 import type {
   Import,
   ImportInjectionResult,
@@ -10,15 +11,27 @@ import type {
   UnimportMeta,
   UnimportOptions,
 } from './types'
-
+import MagicString from 'magic-string'
 import { version } from '../package.json'
 import { configureAddons } from './addons/addons'
 import { detectImports } from './detect'
+import { detectImportsRegexSync } from './detect-regex'
 import { scanDirExports, scanExports } from './node/scan-dirs'
 import { resolveBuiltinPresets } from './preset'
-import { addImportToCode, dedupeImports, getMagicString, normalizeImports, stripFileExtension, toExports, toTypeDeclarationFile, toTypeReExports } from './utils'
+import {
+  addImportToCodeInternal,
+  buildImportMapFilter,
+  getImportMapFilter,
+  hasAnyImportCandidate,
+  invalidateImportMapFilter,
+  SCANNED_STATIC_IMPORTS,
+  setImportMapFilter,
+  TRANSFORM_META,
+  VIRTUAL_MUTATED,
+} from './scan-code'
+import { dedupeImports, normalizeImports, stripFileExtension, toExports, toTypeDeclarationFile, toTypeReExports } from './utils'
 
-const RE_IDENTIFIER = /[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*/gu
+const syncImportMapGetters = new WeakMap<UnimportContext, () => Map<string, Import> | undefined>()
 
 export function createUnimport(opts: Partial<UnimportOptions>): Unimport {
   const ctx = createInternalContext(opts)
@@ -57,14 +70,12 @@ export function createUnimport(opts: Partial<UnimportOptions>): Unimport {
   }
 
   async function injectImportsWithContext(code: string | MagicString, id?: string, options?: InjectImportsOptions) {
-    const result = await injectImports(code, id, ctx, {
-      ...opts,
-      ...options,
-    })
+    const mergedOptions = options ? { ...opts, ...options } : opts
+    const result = await injectImports(code, id, ctx, mergedOptions)
 
     // Collect metadata
     const metadata = ctx.getMetadata()
-    if (metadata) {
+    if (metadata && result.imports.length > 0) {
       result.imports.forEach((i) => {
         let record = metadata.injectionsUsageMap.get(i.name)
         if (!record) {
@@ -112,7 +123,26 @@ export function createUnimport(opts: Partial<UnimportOptions>): Unimport {
 function createInternalContext(opts: Partial<UnimportOptions>) {
   // Cache for combine imports
   let _combinedImports: Import[] | undefined
-  const _map = new Map()
+  let updatingMap = false
+  const _map = new Map<string, Import>()
+  const _rawSet = _map.set.bind(_map)
+  const _rawDelete = _map.delete.bind(_map)
+  const _rawClear = _map.clear.bind(_map)
+  _map.set = (key, value) => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    return _rawSet(key, value)
+  }
+  _map.delete = (key) => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    return _rawDelete(key)
+  }
+  _map.clear = () => {
+    if (!updatingMap)
+      invalidateImportMapFilter(_map)
+    _rawClear()
+  }
 
   const addons = configureAddons(opts)
 
@@ -139,6 +169,7 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
   }
 
   let resolvePromise: Promise<void>
+  let presetsResolved = false
 
   const ctx: UnimportContext = {
     version,
@@ -149,17 +180,21 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
     modifyDynamicImports,
     clearDynamicImports,
     async getImports() {
-      await resolvePromise
+      if (!presetsResolved)
+        await resolvePromise
       return updateImports()
     },
     async replaceImports(imports: UnimportOptions['imports']) {
       ctx.staticImports = [...(imports || [])].filter(Boolean)
       ctx.invalidate()
-      await resolvePromise
+      if (!presetsResolved)
+        await resolvePromise
       return updateImports()
     },
     async getImportMap() {
-      await ctx.getImports()
+      if (!presetsResolved)
+        await resolvePromise
+      updateImports()
       return _map
     },
     getMetadata() {
@@ -171,11 +206,19 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
     resolveId: (id, parentId) => opts.resolveId?.(id, parentId),
   }
 
+  syncImportMapGetters.set(ctx, () => {
+    if (!presetsResolved)
+      return undefined
+    updateImports()
+    return _map
+  })
+
   // Resolve presets
   resolvePromise = resolveBuiltinPresets(opts.presets || [])
     .then((r) => {
       ctx.staticImports.unshift(...r)
       _combinedImports = undefined
+      presetsResolved = true
       updateImports()
     })
 
@@ -193,11 +236,18 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
       imports = imports.filter(i => !i.disabled)
 
       // Create map
-      _map.clear()
-      for (const _import of imports) {
-        if (!_import.type)
-          _map.set(_import.as ?? _import.name, _import)
+      updatingMap = true
+      try {
+        _rawClear()
+        for (const _import of imports) {
+          if (!_import.type)
+            _rawSet(_import.as ?? _import.name, _import)
+        }
       }
+      finally {
+        updatingMap = false
+      }
+      setImportMapFilter(_map, buildImportMapFilter(_map))
 
       _combinedImports = imports
     }
@@ -219,83 +269,139 @@ function createInternalContext(opts: Partial<UnimportOptions>) {
   return ctx
 }
 
+function hasAnySubstring(str: string, list: string[] | undefined): boolean {
+  if (!list || list.length === 0)
+    return false
+  for (let i = 0; i < list.length; i++) {
+    if (str.includes(list[i]))
+      return true
+  }
+  return false
+}
+
+function createUnchangedResult(original: string, s?: MagicString): ImportInjectionResult {
+  if (s) {
+    return {
+      s,
+      get code() { return s.toString() },
+      imports: [],
+    }
+  }
+  let _s: MagicString | undefined
+  const res: ImportInjectionResult & InternalMagicStringResult = {
+    get s() { return _s ??= new MagicString(original) },
+    get code() { return _s ? _s.toString() : original },
+    imports: [],
+  }
+  res[TRANSFORM_META] = { unchanged: true }
+  return res
+}
+
 async function injectImports(
   code: string | MagicString,
   id: string | undefined,
   ctx: UnimportContext,
   options?: InjectImportsOptions,
 ): Promise<ImportInjectionResult> {
-  const s = getMagicString(code)
+  let s: MagicString | undefined = typeof code === 'string' ? undefined : code
+  const original = s ? s.original : (code as string)
 
-  if (ctx.options.commentsDisable?.some(c => s.original.includes(c))) {
-    return {
-      s,
-      get code() { return s.toString() },
-      imports: [],
+  if (hasAnySubstring(original, ctx.options.commentsDisable))
+    return createUnchangedResult(original, s)
+
+  const addons = ctx.addons
+  let hasMatchImportsAddon = false
+  let hasResolvedHook = false
+  let hasStringifiedHook = false
+  if (addons.length > 0) {
+    for (let i = 0; i < addons.length; i++) {
+      const addon = addons[i]
+      if (addon.transform) {
+        s ??= new MagicString(original)
+        await addon.transform.call(ctx, s, id)
+      }
+      if (addon.matchImports)
+        hasMatchImportsAddon = true
+      if (addon.injectImportsResolved)
+        hasResolvedHook = true
+      if (addon.injectImportsStringified)
+        hasStringifiedHook = true
     }
   }
 
-  for (const addon of ctx.addons)
-    await addon.transform?.call(ctx, s, id)
+  const map = syncImportMapGetters.get(ctx)?.() ?? await ctx.getImportMap()
 
-  if (await canSkipImportDetection(s.original, ctx, options)) {
-    if (ctx.options.commentsDebug?.some(c => s.original.includes(c))) {
+  if (canSkipImportDetectionSync(original, ctx, map, hasMatchImportsAddon || hasResolvedHook || hasStringifiedHook, options)) {
+    if (hasAnySubstring(original, ctx.options.commentsDebug)) {
       // eslint-disable-next-line no-console
       const log = ctx.options.debugLog || console.log
       log(`[unimport] 0 imports detected in "${id}"`)
     }
-    return {
-      s,
-      get code() { return s.toString() },
-      imports: [],
-    }
+    return createUnchangedResult(original, s)
   }
 
-  const { isCJSContext, matchedImports, firstOccurrence, strippedCode } = await detectImports(s, ctx, options, id)
-  const imports = await resolveImports(ctx, matchedImports, id)
-  const canReuseStrippedCode = (!options?.parser || options.parser === 'regex')
-    && !(options?.transformVirtualImports !== false && ctx.options.virtualImports?.length)
+  const isRegexParser = !options?.parser || options.parser === 'regex'
+  const detectResult = (isRegexParser && !hasMatchImportsAddon
+    ? detectImportsRegexSync(s ?? original, ctx, map, options)
+    : await detectImports(s ?? original, ctx, options, id)) as InternalDetectImportResult
 
-  if (ctx.options.commentsDebug?.some(c => s.original.includes(c))) {
+  const { isCJSContext, matchedImports, firstOccurrence } = detectResult
+  if (!isRegexParser || detectResult[VIRTUAL_MUTATED])
+    s = detectResult.s
+
+  const imports = ctx.options.resolveId
+    ? await resolveImports(ctx, matchedImports, id)
+    : filterImportsSync(matchedImports, id)
+  const staticImports = isRegexParser ? detectResult[SCANNED_STATIC_IMPORTS] : undefined
+
+  if (hasAnySubstring(original, ctx.options.commentsDebug)) {
     // eslint-disable-next-line no-console
     const log = ctx.options.debugLog || console.log
     log(`[unimport] ${imports.length} imports detected in "${id}"${imports.length ? `: ${imports.map(i => i.name).join(', ')}` : ''}`)
   }
 
-  return {
-    ...addImportToCode(
-      s,
-      imports,
-      isCJSContext,
-      options?.mergeExisting,
-      options?.injectAtEnd,
-      firstOccurrence,
-      (imports) => {
-        for (const addon of ctx.addons)
-          imports = addon.injectImportsResolved?.call(ctx, imports, s, id) ?? imports
+  if (hasResolvedHook || hasStringifiedHook)
+    s ??= new MagicString(original)
 
-        return imports
-      },
-      (str, imports) => {
-        for (const addon of ctx.addons)
-          str = addon.injectImportsStringified?.call(ctx, str, imports, s, id) ?? str
+  const onResolved = hasResolvedHook
+    ? (imps: Import[]) => {
+        for (const addon of addons)
+          imps = addon.injectImportsResolved?.call(ctx, imps, s!, id) ?? imps
+        return imps
+      }
+    : undefined
 
+  const onStringified = hasStringifiedHook
+    ? (str: string, imps: Import[]) => {
+        for (const addon of addons)
+          str = addon.injectImportsStringified?.call(ctx, str, imps, s!, id) ?? str
         return str
-      },
-      canReuseStrippedCode ? strippedCode : undefined,
-    ),
+      }
+    : undefined
+
+  const added = addImportToCodeInternal(
+    s ?? original,
     imports,
-  }
+    isCJSContext,
+    options?.mergeExisting,
+    options?.injectAtEnd,
+    firstOccurrence,
+    onResolved,
+    onStringified,
+    staticImports,
+  ) as ImportInjectionResult & InternalMagicStringResult
+
+  added.imports = imports
+  return added
 }
 
-async function canSkipImportDetection(
+function canSkipImportDetectionSync(
   code: string,
   ctx: UnimportContext,
+  map: Map<string, Import>,
+  hasImportHook: boolean,
   options?: InjectImportsOptions,
 ) {
-  // AST parsers resolve `\uXXXX` escapes in identifiers (and any `\` escape in
-  // string literal specifiers when transforming virtual imports), which a
-  // raw-text scan cannot match.
   if (options?.parser && options.parser !== 'regex' && code.includes('\\')) {
     if (code.includes('\\u'))
       return false
@@ -308,17 +414,12 @@ async function canSkipImportDetection(
     }
   }
 
-  if (ctx.addons.some(addon =>
-    addon.matchImports
-    || addon.injectImportsResolved
-    || addon.injectImportsStringified,
-  )) {
+  if (hasImportHook)
     return false
-  }
 
   if (
     options?.transformVirtualImports !== false
-    && ctx.options.virtualImports?.some(name => code.includes(name))
+    && hasAnySubstring(code, ctx.options.virtualImports)
   ) {
     return false
   }
@@ -326,20 +427,27 @@ async function canSkipImportDetection(
   if (options?.autoImport === false)
     return true
 
-  const map = await ctx.getImportMap()
-  RE_IDENTIFIER.lastIndex = 0
+  return !hasAnyImportCandidate(code, map, getImportMapFilter(map))
+}
 
-  let match = RE_IDENTIFIER.exec(code)
-  while (match) {
-    if (map.has(match[0]))
-      return false
-    match = RE_IDENTIFIER.exec(code)
+function filterImportsSync(imports: Import[], id: string | undefined): Import[] {
+  if (imports.length === 0)
+    return []
+  const out: Import[] = []
+  for (let idx = 0; idx < imports.length; idx++) {
+    const i = imports[idx]
+    const from = i.from
+    if (from === id || !from || from === '.')
+      continue
+    out.push({ ...i })
   }
-
-  return true
+  return out
 }
 
 async function resolveImports(ctx: UnimportContext, imports: Import[], id: string | undefined) {
+  if (imports.length === 0)
+    return imports
+
   const resolveCache = new Map<string, string>()
 
   const _imports = await Promise.all(imports.map(async (i) => {
