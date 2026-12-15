@@ -574,6 +574,320 @@ describe('scan-dirs', () => {
       { name: 'Foo', as: 'Foo', from: '/app/foo.d.ts', type: true },
     ])
   })
+
+  describe('single-pass export scanner forms', () => {
+    let root: string
+
+    beforeAll(async () => {
+      root = await mkdtemp(join(tmpdir(), 'unimport-fast-scan-'))
+    })
+
+    afterAll(async () => {
+      await rm(root, { recursive: true, force: true })
+    })
+
+    async function scanCode(filename: string, code: string, includeTypes = true) {
+      const filepath = join(root, filename)
+      await writeFile(filepath, code, 'utf-8')
+      return (await scanExports(filepath, includeTypes)).map(({ from, ...rest }) => rest)
+    }
+
+    it('extracts function, class, abstract class, enum, const enum, type, interface, namespace, decorators, and deduplicates overloads', async () => {
+      const result = await scanCode('decls.ts', `
+        export function plainFn() {}
+        export function* genFn() {}
+        export async function asyncFn() {}
+        export async function* asyncGenFn() {}
+        export function genericFn<T extends string, U>(x: T, y: U): T { return x }
+        export function overloaded(x: string): string
+        export function overloaded(x: number): number
+        export function overloaded(x: string | number) { return x }
+        export class PlainClass {}
+        export abstract class AbstractClass {}
+        @dec
+        export class DecoratedA {}
+        export @dec.foo(1, 2) class DecoratedB {}
+        export enum PlainEnum { A, B }
+        export const enum FastEnum { X = 1 }
+        export type AliasType<T> = Record<string, T>
+        export interface MyInterface<T> { value: T }
+        export namespace MyNs {
+          export const nestedShouldNotLeak = 1
+        }
+      `)
+
+      expect(result).toEqual([
+        { name: 'plainFn', as: 'plainFn' },
+        { name: 'genFn', as: 'genFn' },
+        { name: 'asyncFn', as: 'asyncFn' },
+        { name: 'asyncGenFn', as: 'asyncGenFn' },
+        { name: 'genericFn', as: 'genericFn' },
+        { name: 'overloaded', as: 'overloaded' },
+        { name: 'PlainClass', as: 'PlainClass' },
+        { name: 'PlainClass', as: 'PlainClass', type: true, declarationType: 'class' },
+        { name: 'AbstractClass', as: 'AbstractClass' },
+        { name: 'AbstractClass', as: 'AbstractClass', type: true, declarationType: 'class' },
+        { name: 'DecoratedA', as: 'DecoratedA' },
+        { name: 'DecoratedA', as: 'DecoratedA', type: true, declarationType: 'class' },
+        { name: 'DecoratedB', as: 'DecoratedB' },
+        { name: 'DecoratedB', as: 'DecoratedB', type: true, declarationType: 'class' },
+        { name: 'PlainEnum', as: 'PlainEnum' },
+        { name: 'PlainEnum', as: 'PlainEnum', type: true, declarationType: 'enum' },
+        { name: 'FastEnum', as: 'FastEnum' },
+        { name: 'FastEnum', as: 'FastEnum', type: true, declarationType: 'const enum' },
+        { name: 'MyNs', as: 'MyNs' },
+        { name: 'AliasType', as: 'AliasType', type: true },
+        { name: 'MyInterface', as: 'MyInterface', type: true },
+      ])
+    })
+
+    it('extracts destructuring, multi-declarator, TS annotations, and generic arrows without leaking params', async () => {
+      const result = await scanCode('vars.ts', `
+        export const single = 1
+        export let m1 = 1, m2 = { a: 1, b: 2 }, m3 = [1, 2]
+        export var multiLineA = foo()
+          .bar(),
+          multiLineB = 2
+        const localNotExported = 99
+        export const {
+          d1,
+          d2: d2Renamed,
+          d3 = (1, 2),
+          d4: { d5, d6: [d7 = 3] },
+          [computedKey]: d8,
+          'str-key': d9,
+          ...dRest
+        } = obj
+        export const [a1, , a2 = 2, [a3], { a4 }, ...aRest] = arr
+        export const typedMap: Map<string, number> = new Map(), afterMap = 1
+        export const { td1, td2 }: { td1: string, td2: number } = obj
+        export const fnTyped: (a: string, b: number) => Record<string, number> = () => ({}), afterFnTyped = 2
+        export const genArrow = <T, U extends Record<string, T>>(x: T, y: U): Record<T, U> => ({} as any)
+        export const asyncGenArrow = async <T, U>(x: T, y: U): Promise<Map<T, U>> => new Map()
+        export const curriedArrow = <T, U>(x: T): (y: U) => Map<T, U> => () => new Map()
+        export const cmp1 = a < b, cmp2 = c > d
+        export const tern1 = ok ? fn() : a < b, tern2 = c > d
+      `)
+
+      expect(result.map(i => i.name)).toEqual([
+        'single',
+        'm1',
+        'm2',
+        'm3',
+        'multiLineA',
+        'multiLineB',
+        'd1',
+        'd2Renamed',
+        'd3',
+        'd5',
+        'd7',
+        'd8',
+        'd9',
+        'dRest',
+        'a1',
+        'a2',
+        'a3',
+        'a4',
+        'aRest',
+        'typedMap',
+        'afterMap',
+        'td1',
+        'td2',
+        'fnTyped',
+        'afterFnTyped',
+        'genArrow',
+        'asyncGenArrow',
+        'curriedArrow',
+        'cmp1',
+        'cmp2',
+        'tern1',
+        'tern2',
+      ])
+    })
+
+    it('handles named, inline type, type-only, string-key, default-alias, and empty export clauses', async () => {
+      const result = await scanCode('named-clause.ts', `
+        export {}
+        export { n1, n2 as n2Alias, type t1, type t2 as t2Alias }
+        export { type, type as typeAlias }
+        export { type as as asTypeAlias }
+        export { r1, r2 as r2Alias, type rt1, type rt2 as rt2Alias } from './other'
+        export type { onlyT1, onlyT2 as onlyT2Alias } from './other'
+        export { default as reexportedDefault } from './other'
+        export { 'string-key' as fromString } from './other'
+        export { foo as default }
+      `)
+
+      expect(result).toEqual([
+        { name: 'default', as: 'namedClause' },
+        { name: 'n1', as: 'n1' },
+        { name: 'n2Alias', as: 'n2Alias' },
+        { name: 'type', as: 'type' },
+        { name: 'typeAlias', as: 'typeAlias' },
+        { name: 'r1', as: 'r1' },
+        { name: 'r2Alias', as: 'r2Alias' },
+        { name: 'reexportedDefault', as: 'reexportedDefault' },
+        { name: 'fromString', as: 'fromString' },
+        { name: 't1', as: 't1', type: true },
+        { name: 't2Alias', as: 't2Alias', type: true },
+        { name: 'asTypeAlias', as: 'asTypeAlias', type: true },
+        { name: 'rt1', as: 'rt1', type: true },
+        { name: 'rt2Alias', as: 'rt2Alias', type: true },
+        { name: 'onlyT1', as: 'onlyT1', type: true },
+        { name: 'onlyT2Alias', as: 'onlyT2Alias', type: true },
+      ])
+    })
+
+    it('ignores fake exports in comments, strings, nested templates, regexes, member access, nested blocks, and JSX', async () => {
+      const result = await scanCode('hazards.tsx', `#!/usr/bin/env node
+        // export const fakeLine = 1
+        /* export function fakeBlock() {} */
+        const s1 = 'export const fakeSingle = 1'
+        const s2 = "export default class FakeDouble {}"
+        const s3 = 'escaped \\\\' ; export const afterEscapedBackslash = 1
+        const tpl = \`export const fakeTpl = \${\`nested \${ { a: 1 } } export const fakeNested = 2\`}\`
+        const re1 = /export const fakeRegex = 1/g
+        const re2 = /["'\`{]/; export const afterRegex = 1
+        const re3 = /[/"']/; export const afterCharClassRegex = 1
+        const div = a / b / c; export const afterDiv = 1
+        const obj = { export: 1 }
+        obj.export = 2
+        class Inner { export() {} }
+        declare module 'other-pkg' {
+          export interface AugmentedNotExported { ok: boolean }
+        }
+        export const Comp = () => <div><span>hello</span><Item a={1} /><Item b={2} /></div>
+        export const afterJsx = 1
+      `)
+
+      expect(result).toEqual([
+        { name: 'afterEscapedBackslash', as: 'afterEscapedBackslash' },
+        { name: 'afterRegex', as: 'afterRegex' },
+        { name: 'afterCharClassRegex', as: 'afterCharClassRegex' },
+        { name: 'afterDiv', as: 'afterDiv' },
+        { name: 'Comp', as: 'Comp' },
+        { name: 'afterJsx', as: 'afterJsx' },
+      ])
+    })
+
+    it('handles export declare forms and .d.ts files', async () => {
+      const declareCode = `
+        export declare const dc: number, dc2: string
+        export declare let dl: string
+        export declare var dv: boolean
+        export declare function df(): void
+        export declare async function daf(): Promise<void>
+        export declare class DClass {}
+        export declare abstract class DAbsClass {}
+        export declare enum DEnum {}
+        export declare const enum DConstEnum {}
+        export declare type DType = string
+        export declare interface DInterface {}
+        export declare namespace DNamespace {
+          export const hidden: number
+        }
+        export declare module DModule {}
+      `
+
+      const withTypes = await scanCode('decl-forms.ts', declareCode, true)
+      expect(withTypes).toEqual([
+        { name: 'dc', as: 'dc', type: true },
+        { name: 'dc2', as: 'dc2', type: true },
+        { name: 'dl', as: 'dl', type: true },
+        { name: 'dv', as: 'dv', type: true },
+        { name: 'df', as: 'df', type: true },
+        { name: 'daf', as: 'daf', type: true },
+        { name: 'DClass', as: 'DClass', type: true },
+        { name: 'DClass', as: 'DClass', type: true, declarationType: 'class' },
+        { name: 'DAbsClass', as: 'DAbsClass', type: true },
+        { name: 'DAbsClass', as: 'DAbsClass', type: true, declarationType: 'class' },
+        { name: 'DEnum', as: 'DEnum', type: true },
+        { name: 'DEnum', as: 'DEnum', type: true, declarationType: 'enum' },
+        { name: 'DConstEnum', as: 'DConstEnum', type: true },
+        { name: 'DConstEnum', as: 'DConstEnum', type: true, declarationType: 'const enum' },
+        { name: 'DType', as: 'DType', type: true },
+        { name: 'DInterface', as: 'DInterface', type: true },
+        { name: 'DNamespace', as: 'DNamespace', type: true },
+        { name: 'DModule', as: 'DModule', type: true },
+      ])
+
+      const withoutTypes = await scanCode('decl-forms-no-types.ts', declareCode, false)
+      expect(withoutTypes).toEqual([])
+
+      const dtsWithTypes = await scanCode('ambient.d.ts', `
+        export const ambientVal: number
+        export function ambientFn(): void
+        export interface AmbientIface {}
+        export type { AmbientIface as AmbientAlias }
+      `, true)
+      expect(dtsWithTypes).toEqual([
+        { name: 'ambientVal', as: 'ambientVal', type: true },
+        { name: 'ambientFn', as: 'ambientFn', type: true },
+        { name: 'AmbientIface', as: 'AmbientIface', type: true },
+        { name: 'AmbientAlias', as: 'AmbientAlias', type: true },
+      ])
+
+      const dtsWithoutTypes = await scanCode('ambient-skip.d.ts', `
+        export const ambientVal: number
+        export interface AmbientIface {}
+      `, false)
+      expect(dtsWithoutTypes).toEqual([])
+    })
+
+    it('handles export *, export * as, export type *, and export type * as', async () => {
+      await writeFile(join(root, 'star-target.ts'), `
+        export const targetVal = 1
+        export type TargetType = string
+      `, 'utf-8')
+      await writeFile(join(root, 'star-type-target.ts'), `
+        export const typeTargetVal = 2
+        export interface TypeTargetIface { ok: boolean }
+      `, 'utf-8')
+
+      const starCode = `
+        export * from './star-target'
+        export * as ns from './star-target'
+        export type * from './star-type-target'
+        export type * as typeNs from './star-type-target'
+      `
+
+      const withTypes = await scanCode('star-barrel.ts', starCode, true)
+      expect(withTypes).toEqual([
+        { name: 'targetVal', as: 'targetVal' },
+        { name: 'TargetType', as: 'TargetType', type: true },
+        { name: 'ns', as: 'ns' },
+        { name: 'ns', as: 'ns', type: true },
+        { name: 'typeTargetVal', as: 'typeTargetVal', type: true },
+        { name: 'TypeTargetIface', as: 'TypeTargetIface', type: true },
+        { name: 'typeNs', as: 'typeNs', type: true },
+      ])
+
+      const withoutTypes = await scanCode('star-barrel-no-types.ts', starCode, false)
+      expect(withoutTypes).toEqual([
+        { name: 'targetVal', as: 'targetVal' },
+        { name: 'ns', as: 'ns' },
+      ])
+    })
+
+    it('handles export default abstract class, commented default class, and anonymous default class extends', async () => {
+      const absResult = await scanCode('AbstractDefault.ts', 'export default abstract class AbstractDefault {}\n')
+      expect(absResult).toEqual([
+        { name: 'default', as: 'AbstractDefault' },
+        { name: 'default', as: 'AbstractDefault', type: true, declarationType: 'class' },
+      ])
+
+      const commentedResult = await scanCode('CommentedDefault.ts', 'export /* c */ default /* c */ class /* c */ InnerName {}\n')
+      expect(commentedResult).toEqual([
+        { name: 'default', as: 'CommentedDefault' },
+        { name: 'default', as: 'CommentedDefault', type: true, declarationType: 'class' },
+      ])
+
+      const anonExtends = await scanCode('AnonExtends.ts', 'export default class extends Base {}\n')
+      expect(anonExtends).toEqual([
+        { name: 'default', as: 'AnonExtends' },
+      ])
+    })
+  })
 })
 
 it('normalizeScanDirs', () => {
