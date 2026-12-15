@@ -87,6 +87,7 @@ const RE_EXCLAMATION_PREFIX = /^!/
 const RE_FILE_EXT = /\.\w+$/
 const RE_NAME_SEPARATOR = /[-_.]/
 const RE_DTS_EXT = /\.d\.[mc]?ts$/
+const RE_EXPORT_DEFAULT = /^export\s+default\b/
 
 function resolveGlobsExclude(glob: string, cwd: string) {
   return `${glob.startsWith('!') ? '!' : ''}${resolve(cwd, glob.replace(RE_EXCLAMATION_PREFIX, ''))}`
@@ -190,6 +191,7 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
   const exports = findExports(code)
   const defaultExport = exports.find(i => i.type === 'default')
 
+  let defaultAs: string | undefined
   if (defaultExport) {
     let name = parsePath(filepath).name
     if (name === 'index')
@@ -197,8 +199,8 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
 
     // Only camel-case name if it contains separators by which scule would split,
     // see STR_SPLITTERS: https://github.com/unjs/scule/blob/main/src/index.ts
-    const as = RE_NAME_SEPARATOR.test(name) ? camelCase(name) : name
-    imports.push({ name: 'default', as, from: filepath })
+    defaultAs = RE_NAME_SEPARATOR.test(name) ? camelCase(name) : name
+    imports.push({ name: 'default', as: defaultAs, from: filepath })
   }
 
   async function toImport(exports: ESMExport[], additional?: Partial<Import>) {
@@ -208,12 +210,25 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
           imports.push({ name, as: name, from: filepath, ...additional })
       }
       else if (exp.type === 'declaration') {
+        // `export default class X` is reported by `findExports` as both a default
+        // export and a declaration, but it has no named export. Skip the named
+        // value import so it does not shadow the default import, and emit the
+        // type entry under `default` with the default export's alias.
+        const isDefaultExport = RE_EXPORT_DEFAULT.test(exp.code)
         for (const name of exp.names) {
           if (JS_RESERVED_WORDS.has(name))
             continue
-          imports.push({ name, as: name, from: filepath, ...additional })
+          if (!isDefaultExport)
+            imports.push({ name, as: name, from: filepath, ...additional })
           if (exp.declarationType === 'enum' || exp.declarationType === 'const enum' || exp.declarationType === 'class') {
-            imports.push({ name, as: name, from: filepath, type: true, declarationType: exp.declarationType, ...additional })
+            imports.push({
+              name: isDefaultExport ? 'default' : name,
+              as: isDefaultExport ? (defaultAs ?? name) : name,
+              from: filepath,
+              type: true,
+              declarationType: exp.declarationType,
+              ...additional,
+            })
           }
         }
       }
