@@ -210,6 +210,12 @@ describe('scan-dirs', () => {
           "name": "named",
         },
         {
+          "as": "named",
+          "from": "nested/bar/index.ts",
+          "name": "named",
+          "type": true,
+        },
+        {
           "as": "subFoo",
           "from": "nested/bar/sub/index.ts",
           "name": "subFoo",
@@ -401,11 +407,14 @@ describe('scan-dirs', () => {
     const exports1 = await scanDirExports([dir, { glob: barDir, types: false }])
     expect(exports1.some(i => i.name === 'CustomType2')).toEqual(false)
     expect(exports1.some(i => i.name === 'CustomType3')).toEqual(true)
+    expect(exports1.some(i => i.name === 'named' && !i.type)).toEqual(true)
+    expect(exports1.some(i => i.name === 'named' && i.type)).toEqual(false)
 
     const exports2 = await scanDirExports([dir, { glob: barDir, types: true }], { types: false })
 
     expect(exports2.some(i => i.name === 'CustomType2')).toEqual(true)
     expect(exports2.some(i => i.name === 'CustomType3')).toEqual(false)
+    expect(exports2.some(i => i.name === 'named' && i.type)).toEqual(true)
   })
 
   it('scanDirs default file pattern', async () => {

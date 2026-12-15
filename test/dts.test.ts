@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import ts from 'typescript'
 import { expect, it } from 'vitest'
 import { createUnimport } from '../src'
@@ -123,6 +126,10 @@ it('dts', async () => {
         // @ts-ignore
         import('<root>/playground/composables/index')
         // @ts-ignore
+        export type { named } from '<root>/playground/composables/nested/bar/index'
+        // @ts-ignore
+        import('<root>/playground/composables/nested/bar/index')
+        // @ts-ignore
         export type { CustomType2 } from '<root>/playground/composables/nested/bar/sub/index'
         // @ts-ignore
         import('<root>/playground/composables/nested/bar/sub/index')
@@ -218,6 +225,77 @@ it('should generate value and type declarations for complementary imports', asyn
       import('module')
     }"
   `)
+})
+
+it('should re-export namespace exports so they can be used in type positions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'unimport-namespace-dts-'))
+  try {
+    await writeFile(join(dir, 'core.ts'), 'export type Issue = { message: string }\n', 'utf-8')
+    await writeFile(
+      join(dir, 'inner.ts'),
+      'export * as core from \'./core\'\nexport type Item = { value: number }\nexport function make(): Item { return { value: 42 } }\n',
+      'utf-8',
+    )
+    await writeFile(join(dir, 'barrel.ts'), `export * as api from './inner'\n`, 'utf-8')
+
+    const { generateTypeDeclarations, scanImportsFromFile } = createUnimport({})
+    await scanImportsFromFile(join(dir, 'barrel.ts'))
+
+    const dts = await generateTypeDeclarations({
+      resolvePath: () => './barrel',
+    })
+    expect(dts).toMatchInlineSnapshot(`
+      "export {}
+      declare global {
+        const api: typeof import('./barrel').api
+      }
+      // for type re-export
+      declare global {
+        // @ts-ignore
+        export type { api } from './barrel'
+        // @ts-ignore
+        import('./barrel')
+      }"
+    `)
+
+    const dtsFile = join(dir, 'auto-imports.d.ts')
+    const consumerFile = join(dir, 'consumer.ts')
+    await writeFile(dtsFile, dts, 'utf-8')
+    await writeFile(
+      consumerFile,
+      [
+        'const item: api.Item = api.make()',
+        'item.value.toFixed()',
+        'const issue: api.core.Issue = { message: \'ok\' }',
+        'issue.message.toUpperCase()',
+        '',
+      ].join('\n'),
+      'utf-8',
+    )
+
+    const program = ts.createProgram({
+      rootNames: [consumerFile, dtsFile],
+      options: {
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        target: ts.ScriptTarget.ESNext,
+      },
+    })
+
+    const messages = ts.getPreEmitDiagnostics(program).map((diagnostic) => {
+      const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')
+      const file = diagnostic.file?.fileName
+      return file ? `${file}: ${text}` : text
+    })
+
+    expect(messages).toEqual([])
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('should produce no diagnostics when typechecked with skipLibCheck disabled', async () => {
