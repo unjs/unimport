@@ -305,4 +305,29 @@ describe('vue-template', () => {
       + `("dup" in _ctx ? _ctx.dup : __unimport_unref_(__unimport_dup))]`,
     )
   })
+
+  it('invalidates cached import maps and declarations when dynamic imports change', async () => {
+    const localCtx = createUnimport({
+      imports: [
+        { name: 'foo', from: 'foo', as: 'foo' },
+      ],
+      addons: { vueTemplate: true },
+    })
+
+    const input = 'const render = (_ctx) => [_ctx.foo, _ctx.bar]'
+    const before = await localCtx.injectImports(input, 'a.vue', { autoImport: false })
+    expect(before.code).toContain('__unimport_foo')
+    expect(before.code).not.toContain('__unimport_bar')
+    expect(await localCtx.generateTypeDeclarations()).not.toContain('readonly bar:')
+
+    await localCtx.modifyDynamicImports(imports => [
+      ...imports,
+      { name: 'bar', from: 'bar', as: 'bar' },
+    ])
+
+    const after = await localCtx.injectImports(input, 'a.vue', { autoImport: false })
+    expect(after.code).toContain('__unimport_foo')
+    expect(after.code).toContain('__unimport_bar')
+    expect(await localCtx.generateTypeDeclarations()).toContain('readonly bar:')
+  })
 })

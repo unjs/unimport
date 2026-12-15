@@ -5,38 +5,104 @@ import { pathToFileURL } from 'node:url'
 import { importModule, isPackageExists, resolveModule } from 'local-pkg'
 import { createEstreeDetector } from './detect-estree'
 
-type ParseSync = (filename: string, sourceText: string, options?: { sourceType?: 'module' | 'script' } | null) => { program: unknown }
+interface OxcParseOptions {
+  sourceType?: 'module' | 'script'
+  experimentalRawTransfer?: boolean
+}
 
-let detectorPromise: ReturnType<typeof loadDetector> | undefined
+type ParseSync = (
+  filename: string,
+  sourceText: string,
+  options?: OxcParseOptions | null,
+) => { program: unknown }
 
-async function loadDetector() {
+interface OxcParserModule {
+  parseSync: ParseSync
+  rawTransferSupported?: () => boolean
+}
+
+type Detector = ReturnType<typeof createEstreeDetector>
+
+let detector: Detector | undefined
+let detectorPromise: Promise<Detector> | undefined
+
+async function loadDetector(): Promise<Detector> {
   const paths = [import.meta.url]
-  let parseSync: ParseSync
-  if (isPackageExists('rolldown', { paths })) {
-    const resolved = resolveModule('rolldown/utils', { paths })
-    const url = resolved ? pathToFileURL(resolved).href : 'rolldown/utils'
-    parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+  let parseSync: ParseSync | undefined
+  let useRawTransfer = false
+  let oxcError: unknown
+
+  if (isPackageExists('oxc-parser', { paths })) {
+    try {
+      const resolved = resolveModule('oxc-parser', { paths })
+      const url = resolved ? pathToFileURL(resolved).href : 'oxc-parser'
+      const oxc = await importModule<OxcParserModule>(url)
+      parseSync = oxc.parseSync
+      useRawTransfer = typeof oxc.rawTransferSupported === 'function' && oxc.rawTransferSupported()
+    }
+    catch (err) {
+      oxcError = err
+    }
   }
-  else if (isPackageExists('oxc-parser', { paths })) {
-    const resolved = resolveModule('oxc-parser', { paths })
-    const url = resolved ? pathToFileURL(resolved).href : 'oxc-parser'
-    parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+
+  if (!parseSync && isPackageExists('rolldown', { paths })) {
+    try {
+      const resolved = resolveModule('rolldown/utils', { paths })
+      const url = resolved ? pathToFileURL(resolved).href : 'rolldown/utils'
+      parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+    }
+    catch (err) {
+      throw oxcError ?? err
+    }
   }
-  else {
+
+  if (!parseSync) {
+    if (oxcError)
+      throw oxcError
     throw new Error(
       '[unimport] the `oxc` parser requires either `rolldown` or `oxc-parser` to be installed.',
     )
   }
-  return createEstreeDetector((code, id) => parseSync(id ? id.replace(/\?.*$/, '') : '', code, { sourceType: 'module' }).program as Program)
+
+  const defaultOptions: OxcParseOptions = { sourceType: 'module' }
+  const rawTransferOptions: OxcParseOptions = { sourceType: 'module', experimentalRawTransfer: true }
+
+  return createEstreeDetector((code, id) => {
+    let filename = ''
+    if (id) {
+      const queryIndex = id.indexOf('?')
+      filename = queryIndex === -1 ? id : id.slice(0, queryIndex)
+    }
+
+    if (useRawTransfer) {
+      try {
+        return parseSync(filename, code, rawTransferOptions).program as Program
+      }
+      catch (err) {
+        // Raw transfer allocates a large aligned ArrayBuffer (~6 GiB virtual
+        // memory) which can fail with RangeError on memory-constrained
+        // Windows systems (oxc-project/oxc#11834), or throw on oversized files.
+        if (err instanceof RangeError)
+          useRawTransfer = false
+        return parseSync(filename, code, defaultOptions).program as Program
+      }
+    }
+
+    return parseSync(filename, code, defaultOptions).program as Program
+  })
 }
 
-export async function detectImportsOxc(
+export function detectImportsOxc(
   code: string | MagicString,
   ctx: UnimportContext,
   options?: InjectImportsOptions,
   id?: string,
 ) {
-  detectorPromise ??= loadDetector()
-  const detector = await detectorPromise
-  return detector(code, ctx, options, id)
+  if (detector)
+    return detector(code, ctx, options, id)
+  detectorPromise ??= loadDetector().then((loaded) => {
+    detector = loaded
+    return loaded
+  })
+  return detectorPromise.then(loaded => loaded(code, ctx, options, id))
 }

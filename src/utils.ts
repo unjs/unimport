@@ -2,7 +2,14 @@ import type { Import, InlinePreset, MagicStringResult, PathFromResolver, ToExpor
 import MagicString from 'magic-string'
 import { resolvePathSync } from 'mlly'
 import { isAbsolute, relative } from 'pathe'
-import { formatDeclarationItems } from './dts'
+import {
+  compareStrings,
+  findAsTieEnd,
+  formatDeclarationItems,
+  sortImportsByAs,
+  sortImportsByAsColon,
+  sortTieLines,
+} from './dts'
 import { addImportToCodeInternal } from './scan-code'
 
 export function defineUnimportPreset(preset: InlinePreset): InlinePreset {
@@ -230,58 +237,233 @@ export function toExports(imports: Import[], fileDir?: string, includeType = fal
     .join('\n')
 }
 
+function isIdentifier(name: string) {
+  const len = name.length
+  if (!len)
+    return false
+  const c0 = name.charCodeAt(0)
+  if (c0 >= 128)
+    return RE_IDENTIFIER.test(name)
+  if (
+    !((c0 >= 65 && c0 <= 90)
+      || (c0 >= 97 && c0 <= 122)
+      || c0 === 95
+      || c0 === 36)
+  ) {
+    return false
+  }
+  for (let i = 1; i < len; i++) {
+    const c = name.charCodeAt(i)
+    if (c >= 128)
+      return RE_IDENTIFIER.test(name)
+    if (
+      !((c >= 65 && c <= 90)
+        || (c >= 97 && c <= 122)
+        || (c >= 48 && c <= 57)
+        || c === 95
+        || c === 36)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+const stripFileExtensionCache = new Map<string, string>()
+
 export function stripFileExtension(path: string) {
-  return path.replace(RE_FILE_EXT, '')
+  const cached = stripFileExtensionCache.get(path)
+  if (cached !== undefined)
+    return cached
+
+  let result = path
+  const dotIndex = path.lastIndexOf('.')
+  if (dotIndex !== -1) {
+    const extLen = path.length - dotIndex
+    if (extLen === 3) {
+      const c1 = path.charCodeAt(dotIndex + 1) | 32
+      const c2 = path.charCodeAt(dotIndex + 2) | 32
+      if ((c1 === 116 || c1 === 106) && c2 === 115) // ts, js
+        result = path.slice(0, dotIndex)
+    }
+    else if (extLen === 4) {
+      const c1 = path.charCodeAt(dotIndex + 1) | 32
+      const c2 = path.charCodeAt(dotIndex + 2) | 32
+      const c3 = path.charCodeAt(dotIndex + 3) | 32
+      if (
+        ((c1 === 99 || c1 === 109) && (c2 === 116 || c2 === 106) && c3 === 115) // cts, mts, cjs, mjs
+        || ((c1 === 116 || c1 === 106) && c2 === 115 && c3 === 120) // tsx, jsx
+        || (c1 === 118 && c2 === 117 && c3 === 101) // vue
+      ) {
+        result = path.slice(0, dotIndex)
+      }
+    }
+  }
+
+  if (stripFileExtensionCache.size >= 4096)
+    stripFileExtensionCache.clear()
+  stripFileExtensionCache.set(path, result)
+  return result
+}
+
+function formatTypeDeclarationLine(i: Import, from: string) {
+  if (i.with) {
+    const suffix = (i.name !== '*' && i.name !== '=')
+      ? (isIdentifier(i.name) ? `.${i.name}` : `['${i.name}']`)
+      : ''
+    return `const ${i.as}: typeof import('${from}', { with: ${stringifyWith(i.with)} })${suffix}`
+  }
+  if (i.name === '*' || i.name === '=')
+    return `const ${i.as}: typeof import('${from}')`
+  if (isIdentifier(i.name))
+    return `const ${i.as}: typeof import('${from}').${i.name}`
+  return `const ${i.as}: typeof import('${from}')['${i.name}']`
 }
 
 export function toTypeDeclarationItems(imports: Import[], options?: TypeDeclarationOptions) {
-  const entries = imports.map((i) => {
-    const from = options?.resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
-    let typeDef = ''
-    if (i.with)
-      typeDef += `import('${from}', { with: ${stringifyWith(i.with)} })`
-    else
-      typeDef += `import('${from}')`
+  const n = imports.length
+  if (!n)
+    return []
 
-    if (i.name !== '*' && i.name !== '=')
-      typeDef += RE_IDENTIFIER.test(i.name) ? `.${i.name}` : `['${i.name}']`
+  const resolvePath = options?.resolvePath
 
-    return {
+  if (!options?.groupBySource) {
+    const sorted = sortImportsByAsColon(imports)
+    if (!sorted) {
+      const lines = new Array<string>(n) // eslint-disable-line unicorn/no-new-array
+      for (let idx = 0; idx < n; idx++) {
+        const i = imports[idx]
+        lines[idx] = formatTypeDeclarationLine(i, resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from))
+      }
+      return lines.sort(compareStrings)
+    }
+
+    const lines = new Array<string>(n) // eslint-disable-line unicorn/no-new-array
+    for (let idx = 0; idx < n; idx++) {
+      if (idx + 1 < n && sorted[idx + 1].as === sorted[idx].as) {
+        const end = findAsTieEnd(sorted, idx)
+        const run = sortTieLines(sorted, idx, end, i => formatTypeDeclarationLine(i, resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)))
+        for (let k = 0; k < run.length; k++)
+          lines[idx + k] = run[k]
+        idx = end - 1
+      }
+      else {
+        const i = sorted[idx]
+        lines[idx] = formatTypeDeclarationLine(i, resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from))
+      }
+    }
+    return lines
+  }
+
+  const entries = new Array<{ from: string, as: string, line: string }>(n) // eslint-disable-line unicorn/no-new-array
+  for (let idx = 0; idx < n; idx++) {
+    const i = imports[idx]
+    const from = resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
+    entries[idx] = {
       from,
       as: String(i.as ?? i.name),
-      line: `const ${i.as}: typeof ${typeDef}`,
+      line: formatTypeDeclarationLine(i, from),
     }
-  })
-
-  return formatDeclarationItems(entries, options?.groupBySource)
+  }
+  return formatDeclarationItems(entries, true)
 }
 
 export function toTypeDeclarationFile(imports: Import[], options?: TypeDeclarationOptions) {
-  const items = toTypeDeclarationItems(imports, options)
   const {
     exportHelper = true,
   } = options || {}
+  const prefix = exportHelper ? 'export {}\n' : ''
+  const n = imports.length
+  if (!n)
+    return `${prefix}declare global {\n\n}`
 
-  let declaration = ''
-  if (exportHelper)
-    declaration += 'export {}\n'
+  const resolvePath = options?.resolvePath
 
-  declaration += `declare global {\n${items.map(i => i ? `  ${i}` : '').join('\n')}\n}`
-  return declaration
+  if (!options?.groupBySource) {
+    const sorted = sortImportsByAsColon(imports)
+    if (!sorted) {
+      const items = toTypeDeclarationItems(imports, options)
+      return `${prefix}declare global {\n  ${items.join('\n  ')}\n}`
+    }
+
+    let out = `${prefix}declare global {`
+    for (let idx = 0; idx < n; idx++) {
+      if (idx + 1 < n && sorted[idx + 1].as === sorted[idx].as) {
+        const end = findAsTieEnd(sorted, idx)
+        const run = sortTieLines(sorted, idx, end, i => formatTypeDeclarationLine(i, resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)))
+        for (let k = 0; k < run.length; k++)
+          out += `\n  ${run[k]}`
+        idx = end - 1
+      }
+      else {
+        const i = sorted[idx]
+        const from = resolvePath?.(i) || stripFileExtension(i.typeFrom || i.from)
+        out += `\n  ${formatTypeDeclarationLine(i, from)}`
+      }
+    }
+    return `${out}\n}`
+  }
+
+  let allStringAs = true
+  const groups: Record<string, Import[]> = Object.create(null)
+  const sources: string[] = []
+  for (let idx = 0; idx < n; idx++) {
+    const item = imports[idx]
+    if (allStringAs && typeof item.as !== 'string')
+      allStringAs = false
+    const from = resolvePath?.(item) || stripFileExtension(item.typeFrom || item.from)
+    let group = groups[from]
+    if (!group) {
+      group = []
+      groups[from] = group
+      sources.push(from)
+    }
+    group.push(item)
+  }
+
+  if (!allStringAs) {
+    const items = toTypeDeclarationItems(imports, options)
+    return `${prefix}declare global {\n${items.map(i => i ? `  ${i}` : '').join('\n')}\n}`
+  }
+
+  sources.sort()
+
+  let out = `${prefix}declare global {`
+  for (let s = 0; s < sources.length; s++) {
+    const from = sources[s]
+    out += `${s > 0 ? '\n\n  // ' : '\n  // '}${from}`
+    const group = groups[from]
+    const len = group.length
+    if (len === 1) {
+      out += `\n  ${formatTypeDeclarationLine(group[0], from)}`
+      continue
+    }
+    sortImportsByAs(group)
+    for (let idx = 0; idx < len; idx++) {
+      if (idx + 1 < len && group[idx + 1].as === group[idx].as) {
+        const end = findAsTieEnd(group, idx)
+        const run = sortTieLines(group, idx, end, i => formatTypeDeclarationLine(i, from))
+        for (let k = 0; k < run.length; k++)
+          out += `\n  ${run[k]}`
+        idx = end - 1
+      }
+      else {
+        out += `\n  ${formatTypeDeclarationLine(group[idx], from)}`
+      }
+    }
+  }
+  return `${out}\n}`
 }
 
 function makeTypeModulesMap(imports: Import[], resolvePath?: PathFromResolver) {
-  const modulesMap = new Map<string, { starTypeImport: Import | undefined, typeImports: Set<Import> }>()
-  const resolveImportFrom = typeof resolvePath === 'function'
-    ? (i: Import) => {
-        return resolvePath(i) || stripFileExtension(i.typeFrom || i.from)
-      }
-    : (i: Import) => stripFileExtension(i.typeFrom || i.from)
+  const modulesMap = new Map<string, { starTypeImport: Import | undefined, typeImports: Import[] }>()
+  const hasResolvePath = typeof resolvePath === 'function'
+
   for (const import_ of imports) {
-    const from = resolveImportFrom(import_)
+    const from = (hasResolvePath ? resolvePath(import_) : undefined) || stripFileExtension(import_.typeFrom || import_.from)
     let module = modulesMap.get(from)
     if (!module) {
-      module = { typeImports: new Set(), starTypeImport: undefined }
+      module = { typeImports: [], starTypeImport: undefined }
       modulesMap.set(from, module)
     }
     if (import_.name === '*') {
@@ -289,7 +471,7 @@ function makeTypeModulesMap(imports: Import[], resolvePath?: PathFromResolver) {
         module.starTypeImport = import_
     }
     else {
-      module.typeImports.add(import_)
+      module.typeImports.push(import_)
     }
   }
   return modulesMap
@@ -297,49 +479,51 @@ function makeTypeModulesMap(imports: Import[], resolvePath?: PathFromResolver) {
 
 export function toTypeReExports(imports: Import[], options?: TypeDeclarationOptions) {
   const importsMap = makeTypeModulesMap(imports, options?.resolvePath)
-  const code = Array.from(importsMap).flatMap(([from, module]) => {
+  let body = ''
+  for (let [from, module] of importsMap) {
     // ensure we have the correct file extension if we are handling raw declarations
-    from = from.replace(RE_DTS_EXT, '.$1js')
+    if (from.includes('.d.') || from.includes('.D.'))
+      from = from.replace(RE_DTS_EXT, '.$1js')
 
     const { starTypeImport, typeImports } = module
+    let emitted = false
     // TypeScript incorrectly reports an error when re-exporting types in a d.ts file.
     // We use @ts-ignore to suppress the error since it actually works.
-    const strings: string[] = []
-    if (typeImports.size) {
-      // A class/enum/const enum is kept un-collapsed by dedupeImports so its
-      // value and type entries can coexist, which means the same name can
-      // reach here more than once. Collapse by re-exported name to avoid
-      // emitting a duplicate specifier such as `export type { Foo, Foo }`.
-      const seen = new Set<string>()
-      const typeImportNames: string[] = []
-      for (const { name, as } of typeImports) {
-        const exported = as ?? name
-        if (seen.has(exported))
-          continue
-        seen.add(exported)
-        typeImportNames.push(as && as !== name ? `${name} as ${as}` : name)
+    if (typeImports.length) {
+      let specifiers: string
+      if (typeImports.length === 1) {
+        const { name, as } = typeImports[0]
+        specifiers = as && as !== name ? `${name} as ${as}` : name
       }
-      strings.push(
-        '// @ts-ignore',
-        `export type { ${typeImportNames.join(', ')} } from '${from}'`,
-      )
+      else {
+        // A class/enum/const enum is kept un-collapsed by dedupeImports so its
+        // value and type entries can coexist, which means the same name can
+        // reach here more than once. Collapse by re-exported name to avoid
+        // emitting a duplicate specifier such as `export type { Foo, Foo }`.
+        const seen = new Set<string>()
+        const typeImportNames: string[] = []
+        for (const { name, as } of typeImports) {
+          const exported = as ?? name
+          if (seen.has(exported))
+            continue
+          seen.add(exported)
+          typeImportNames.push(as && as !== name ? `${name} as ${as}` : name)
+        }
+        specifiers = typeImportNames.join(', ')
+      }
+      body += `${body ? '\n' : ''}  // @ts-ignore\n  export type { ${specifiers} } from '${from}'`
+      emitted = true
     }
     if (starTypeImport) {
-      strings.push(
-        '// @ts-ignore',
-        `export type * as ${starTypeImport.as} from '${from}'`,
-      )
+      body += `${body ? '\n' : ''}  // @ts-ignore\n  export type * as ${starTypeImport.as} from '${from}'`
+      emitted = true
     }
-    if (strings.length) {
-      strings.push(
-        // This is a workaround for a TypeScript issue where type-only re-exports are not properly initialized.
-        '// @ts-ignore',
-        `import('${from}')`,
-      )
+    if (emitted) {
+      // This is a workaround for a TypeScript issue where type-only re-exports are not properly initialized.
+      body += `\n  // @ts-ignore\n  import('${from}')`
     }
-    return strings
-  })
-  return `// for type re-export\ndeclare global {\n${code.map(i => `  ${i}`).join('\n')}\n}`
+  }
+  return `// for type re-export\ndeclare global {\n${body}\n}`
 }
 
 function stringifyImportAlias(item: Import, isCJS = false) {
