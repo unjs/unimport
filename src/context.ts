@@ -251,8 +251,10 @@ async function injectImports(
     }
   }
 
-  const { isCJSContext, matchedImports, firstOccurrence } = await detectImports(s, ctx, options, id)
+  const { isCJSContext, matchedImports, firstOccurrence, strippedCode } = await detectImports(s, ctx, options, id)
   const imports = await resolveImports(ctx, matchedImports, id)
+  const canReuseStrippedCode = (!options?.parser || options.parser === 'regex')
+    && !(options?.transformVirtualImports !== false && ctx.options.virtualImports?.length)
 
   if (ctx.options.commentsDebug?.some(c => s.original.includes(c))) {
     // eslint-disable-next-line no-console
@@ -280,6 +282,7 @@ async function injectImports(
 
         return str
       },
+      canReuseStrippedCode ? strippedCode : undefined,
     ),
     imports,
   }
@@ -290,9 +293,20 @@ async function canSkipImportDetection(
   ctx: UnimportContext,
   options?: InjectImportsOptions,
 ) {
-  // AST parsers resolve `\uXXXX` escapes in identifiers, which a raw-text scan cannot match.
-  if (options?.parser && options.parser !== 'regex' && code.includes('\\'))
-    return false
+  // AST parsers resolve `\uXXXX` escapes in identifiers (and any `\` escape in
+  // string literal specifiers when transforming virtual imports), which a
+  // raw-text scan cannot match.
+  if (options?.parser && options.parser !== 'regex' && code.includes('\\')) {
+    if (code.includes('\\u'))
+      return false
+    if (
+      options?.transformVirtualImports !== false
+      && (ctx.options.virtualImports?.length || ctx.addons.some(addon => addon.extendImports))
+      && code.includes('import')
+    ) {
+      return false
+    }
+  }
 
   if (ctx.addons.some(addon =>
     addon.matchImports

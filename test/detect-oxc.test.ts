@@ -122,4 +122,56 @@ describe('detect-oxc', () => {
       console.log(fooBar())"
     `)
   })
+
+  it('skips AST parsing for non-unicode backslashes when no virtual imports apply', async () => {
+    // Acorn cannot parse TypeScript annotations, so succeeding proves `canSkipImportDetection` skipped parsing.
+    const acornCtx = createUnimport({
+      parser: 'acorn',
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    for (const code of [
+      'const msg: string = "hello\\nworld"',
+      'const hex: string = "\\x72ef"',
+    ]) {
+      const result = await acornCtx.injectImports(code, '/x/skip.ts')
+      expect(result.imports).toEqual([])
+      expect(result.code).toBe(code)
+    }
+
+    // With virtualImports configured, a file without `import` still skips AST parsing.
+    const acornVirtualCtx = createUnimport({
+      parser: 'acorn',
+      imports: [{ name: 'ref', from: 'vue' }],
+      virtualImports: ['#imports'],
+    })
+    const noImportCode = 'const msg: string = "hello\\nworld"'
+    const noImportResult = await acornVirtualCtx.injectImports(noImportCode, '/x/no-import.ts')
+    expect(noImportResult.imports).toEqual([])
+    expect(noImportResult.code).toBe(noImportCode)
+  })
+
+  it('still parses virtual imports with backslash-escaped specifiers', async () => {
+    for (const parser of ['oxc', 'acorn'] as const) {
+      const virtualCtx = createUnimport({
+        parser,
+        imports: [{ name: 'ref', from: 'vue' }],
+        virtualImports: ['#imports'],
+      })
+
+      const hexResult = await virtualCtx.injectImports(
+        'import { ref as myRef } from \'\\x23imports\'\nconsole.log(myRef(1))',
+        '/x/virtual-hex.js',
+        { autoImport: false },
+      )
+      expect(hexResult.code).toBe('import { ref as myRef } from \'vue\';\n\nconsole.log(myRef(1))')
+
+      const continuationResult = await virtualCtx.injectImports(
+        'import { ref as myRef } from \'#im\\\nports\'\nconsole.log(myRef(1))',
+        '/x/virtual-cont.js',
+        { autoImport: false },
+      )
+      expect(continuationResult.code).toBe('import { ref as myRef } from \'vue\';\n\nconsole.log(myRef(1))')
+    }
+  })
 })

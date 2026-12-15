@@ -390,6 +390,7 @@ export function addImportToCode(
   firstOccurrence = Number.POSITIVE_INFINITY,
   onResolved?: (imports: Import[]) => void | Import[],
   onStringified?: (str: string, imports: Import[]) => void | string,
+  strippedCode?: string,
 ): MagicStringResult {
   let newImports: Import[] = []
   const s = getMagicString(code)
@@ -398,9 +399,9 @@ export function addImportToCode(
 
   function findStaticImportsLazy() {
     if (!_staticImports) {
-      const strippedCode = stripCommentsAndStrings(s.original)
+      const stripped = strippedCode ?? stripCommentsAndStrings(s.original)
       _staticImports = findStaticImports(s.original)
-        .filter(i => Boolean(strippedCode.slice(i.start, i.end).trim()))
+        .filter(i => Boolean(stripped.slice(i.start, i.end).trim()))
         .map(i => parseStaticImport(i))
     }
     return _staticImports
