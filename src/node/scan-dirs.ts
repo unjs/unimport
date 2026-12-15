@@ -1,15 +1,15 @@
-import type { ESMExport } from 'mlly'
 import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
+import type { FastExport } from './scan-exports-fast'
 
-import { existsSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { findExports, findTypeExports, resolve as mllyResolve } from 'mlly'
+import { resolve as mllyResolve } from 'mlly'
 import { basename, dirname, join, normalize, parse as parsePath, resolve } from 'pathe'
 import pm from 'picomatch'
 import { camelCase } from 'scule'
 import { escapePath, glob } from 'tinyglobby'
+import { scanExportsFast } from './scan-exports-fast'
 
 // JavaScript reserved words and keywords that mlly's regex parser may
 // incorrectly capture as export names from declaration expressions.
@@ -94,7 +94,6 @@ const RE_EXCLAMATION_PREFIX = /^!/
 const RE_FILE_EXT = /\.\w+$/
 const RE_NAME_SEPARATOR = /[-_.]/
 const RE_DTS_EXT = /\.d\.[mc]?ts$/
-const RE_EXPORT_DEFAULT = /^export\s+default\b/
 
 function resolveGlobsExclude(glob: string, cwd: string) {
   return `${glob.startsWith('!') ? '!' : ''}${resolve(cwd, glob.replace(RE_EXCLAMATION_PREFIX, ''))}`
@@ -143,9 +142,15 @@ export function normalizeScanDirs(dirs: (string | ScanDir)[], options?: ScanDirE
   }).flat()
 }
 
-export async function scanFilesFromDir(dir: ScanDir | ScanDir[], options?: ScanDirExportsOptions) {
-  const dirGlobs = (Array.isArray(dir) ? dir : [dir]).map(i => i.glob)
-  const files = (await glob(
+interface ScannedDirFiles {
+  files: string[]
+  fileDirIndices: number[] | undefined
+  dirMatchers: ((input: string) => boolean)[] | undefined
+}
+
+async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, trackDirIndices = false): Promise<ScannedDirFiles> {
+  const dirGlobs = dirs.map(i => i.glob)
+  const rawFiles = await glob(
     dirGlobs,
     {
       absolute: true,
@@ -154,36 +159,133 @@ export async function scanFilesFromDir(dir: ScanDir | ScanDir[], options?: ScanD
       followSymbolicLinks: true,
       expandDirectories: false,
     },
-  ))
-    .map(i => normalize(i))
+  )
 
-  const fileFilter = options?.fileFilter || (() => true)
+  const fileFilter = options?.fileFilter
+  const files: string[] = []
+  for (let i = 0; i < rawFiles.length; i++) {
+    const file = normalize(rawFiles[i])
+    if (!fileFilter || fileFilter(file))
+      files.push(file)
+  }
 
-  const dirMatchers = dirGlobs.map(glob => pm(glob))
-  const indexOfDirs = (file: string) => dirMatchers.findIndex(match => match(file))
-  const fileSortByDirs = files.reduce((acc, file) => {
-    const index = indexOfDirs(file)
-    if (acc[index])
-      acc[index].push(normalize(file))
-    else
-      acc[index] = [normalize(file)]
-    return acc
-  }, [] as string[][]).map(files => files.sort()).flat()
+  if (dirs.length <= 1) {
+    files.sort()
+    return {
+      files,
+      fileDirIndices: trackDirIndices ? files.map(() => 0) : undefined,
+      dirMatchers: undefined,
+    }
+  }
 
-  return fileSortByDirs.filter(fileFilter)
+  const dirMatchers = dirGlobs.map(g => pm(g))
+  const buckets: (string[] | undefined)[] = Array.from({ length: dirMatchers.length })
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
+    let index = -1
+    for (let j = 0; j < dirMatchers.length; j++) {
+      if (dirMatchers[j](file)) {
+        index = j
+        break
+      }
+    }
+    if (index >= 0) {
+      let bucket = buckets[index]
+      if (!bucket)
+        buckets[index] = bucket = []
+      bucket.push(file)
+    }
+  }
+
+  const sortedFiles: string[] = []
+  const fileDirIndices: number[] | undefined = trackDirIndices ? [] : undefined
+  for (let j = 0; j < buckets.length; j++) {
+    const bucket = buckets[j]
+    if (!bucket)
+      continue
+    bucket.sort()
+    for (let k = 0; k < bucket.length; k++) {
+      sortedFiles.push(bucket[k])
+      if (fileDirIndices)
+        fileDirIndices.push(j)
+    }
+  }
+
+  return {
+    files: sortedFiles,
+    fileDirIndices,
+    dirMatchers,
+  }
+}
+
+export async function scanFilesFromDir(dir: ScanDir | ScanDir[], options?: ScanDirExportsOptions) {
+  const dirs = Array.isArray(dir) ? dir : [dir]
+  const { files } = await scanDirFiles(dirs, options, false)
+  return files
 }
 
 export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanDirExportsOptions) {
   const normalizedDirs = normalizeScanDirs(dirs, options)
-  const files = await scanFilesFromDir(normalizedDirs, options)
 
-  const includeTypesDirs = normalizedDirs.filter(dir => !dir.glob.startsWith('!') && dir.types)
-  const includeTypesMatchers = includeTypesDirs.map(dir => pm(dir.glob))
-  const isIncludeTypes = (file: string) => includeTypesMatchers.some(match => match(file))
+  let hasTrue = false
+  let hasFalse = false
+  for (let i = 0; i < normalizedDirs.length; i++) {
+    const dir = normalizedDirs[i]
+    if (!dir.glob.startsWith('!')) {
+      if (dir.types)
+        hasTrue = true
+      else
+        hasFalse = true
+    }
+  }
+  const mixedTypes = hasTrue && hasFalse
 
-  const imports = (await Promise.all(files.map(file => scanExports(file, isIncludeTypes(file), undefined, options)))).flat()
-  const deduped = dedupeDtsExports(imports)
-  return deduped
+  const { files, fileDirIndices, dirMatchers } = await scanDirFiles(normalizedDirs, options, mixedTypes)
+
+  let typeMatchers: ((input: string) => boolean)[] | undefined
+  if (mixedTypes) {
+    typeMatchers = []
+    for (let i = 0; i < normalizedDirs.length; i++) {
+      const dir = normalizedDirs[i]
+      if (!dir.glob.startsWith('!') && dir.types)
+        typeMatchers.push(dirMatchers ? dirMatchers[i] : pm(dir.glob))
+    }
+  }
+
+  const results: (Import[] | Promise<Import[]>)[] = Array.from({ length: files.length })
+  let hasAsync = false
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
+    let includeTypes: boolean
+    if (!mixedTypes) {
+      includeTypes = hasTrue
+    }
+    else {
+      const dirIdx = fileDirIndices![i]
+      const matchedDir = dirIdx >= 0 ? normalizedDirs[dirIdx] : undefined
+      if (matchedDir && !matchedDir.glob.startsWith('!') && matchedDir.types)
+        includeTypes = true
+      else
+        includeTypes = typeMatchers!.some(match => match(file))
+    }
+
+    const r = scanExportsInternal(file, includeTypes, undefined, options)
+    if (r instanceof Promise)
+      hasAsync = true
+    results[i] = r
+  }
+
+  const resolved = hasAsync ? await Promise.all(results) : (results as Import[][])
+  const imports: Import[] = []
+  for (let i = 0; i < resolved.length; i++) {
+    const list = resolved[i]
+    for (let j = 0; j < list.length; j++)
+      imports.push(list[j])
+  }
+
+  return dedupeDtsExports(imports)
 }
 
 function isDualDeclarationType(type: Import['declarationType']): type is 'enum' | 'const enum' | 'class' {
@@ -282,20 +384,98 @@ async function resolveSubfileSpecifier(specifier: string, filepath: string, opti
   return undefined
 }
 
-export async function scanExports(filepath: string, includeTypes: boolean, seen = new Set<string>(), options?: ScanDirExportsOptions): Promise<Import[]> {
-  if (seen.has(filepath)) {
-    console.warn(`[unimport] "${filepath}" is already scanned, skipping`)
-    return []
+function pushLocalExports(
+  exports: FastExport[],
+  filepath: string,
+  defaultAs: string | undefined,
+  imports: Import[],
+  additional?: Partial<Import>,
+): void {
+  for (let i = 0; i < exports.length; i++) {
+    const exp = exports[i]
+    const names = exp.names
+    if (!names)
+      continue
+    if (exp.type === 'named') {
+      for (let j = 0; j < names.length; j++) {
+        const name = names[j]
+        imports.push({ name, as: name, from: filepath, ...additional })
+      }
+    }
+    else if (exp.type === 'declaration') {
+      const isDefaultExport = exp.isDefault === true
+      for (let j = 0; j < names.length; j++) {
+        const name = names[j]
+        if (JS_RESERVED_WORDS.has(name))
+          continue
+        if (!isDefaultExport)
+          imports.push({ name, as: name, from: filepath, ...additional })
+        if (exp.declarationType === 'enum' || exp.declarationType === 'const enum' || exp.declarationType === 'class') {
+          imports.push({
+            name: isDefaultExport ? 'default' : name,
+            as: isDefaultExport ? (defaultAs ?? name) : name,
+            from: filepath,
+            type: true,
+            declarationType: exp.declarationType,
+            ...additional,
+          })
+        }
+      }
+    }
+  }
+}
+
+async function resolveStarExportsAsync(
+  starExports: FastExport[],
+  filepath: string,
+  includeTypes: boolean,
+  seen: Set<string>,
+  imports: Import[],
+  options?: ScanDirExportsOptions,
+  additional?: Partial<Import>,
+): Promise<void> {
+  for (let i = 0; i < starExports.length; i++) {
+    const exp = starExports[i]
+    if (!exp.specifier)
+      continue
+    if (exp.name) {
+      imports.push({ name: exp.name, as: exp.name, from: filepath, ...additional })
+      if (includeTypes && !additional?.type)
+        imports.push({ name: exp.name, as: exp.name, from: filepath, type: true, ...additional })
+    }
+    else {
+      const subfilepath = await resolveSubfileSpecifier(exp.specifier, filepath, options)
+      if (!subfilepath) {
+        console.warn(`[unimport] failed to resolve "${exp.specifier}" from "${filepath}", skip scanning`)
+        continue
+      }
+      const nested = await scanExports(subfilepath, includeTypes, seen, options)
+      for (let j = 0; j < nested.length; j++)
+        imports.push(additional ? { ...nested[j], ...additional } : nested[j])
+    }
+  }
+}
+
+function scanExportsInternal(
+  filepath: string,
+  includeTypes: boolean,
+  seen?: Set<string>,
+  options?: ScanDirExportsOptions,
+): Import[] | Promise<Import[]> {
+  if (seen) {
+    if (seen.has(filepath)) {
+      console.warn(`[unimport] "${filepath}" is already scanned, skipping`)
+      return []
+    }
+    seen.add(filepath)
   }
 
-  seen.add(filepath)
   const imports: Import[] = []
-  const code = await readFile(filepath, 'utf-8')
-  const exports = findExports(code)
-  const defaultExport = exports.find(i => i.type === 'default')
+  const code = readFileSync(filepath, 'utf-8')
+  const scanned = scanExportsFast(code)
 
   let defaultAs: string | undefined
-  if (defaultExport) {
+  if (scanned.hasDefault) {
     let name = parsePath(filepath).name
     if (name === 'index')
       name = parsePath(filepath.split('/').slice(0, -1).join('/')).name
@@ -306,75 +486,33 @@ export async function scanExports(filepath: string, includeTypes: boolean, seen 
     imports.push({ name: 'default', as: defaultAs, from: filepath })
   }
 
-  async function toImport(exports: ESMExport[], additional?: Partial<Import>) {
-    for (const exp of exports) {
-      if (exp.type === 'named') {
-        for (const name of exp.names)
-          imports.push({ name, as: name, from: filepath, ...additional })
-      }
-      else if (exp.type === 'declaration') {
-        // `export default class X` is reported by `findExports` as both a default
-        // export and a declaration, but it has no named export. Skip the named
-        // value import so it does not shadow the default import, and emit the
-        // type entry under `default` with the default export's alias.
-        const isDefaultExport = RE_EXPORT_DEFAULT.test(exp.code)
-        for (const name of exp.names) {
-          if (JS_RESERVED_WORDS.has(name))
-            continue
-          if (!isDefaultExport)
-            imports.push({ name, as: name, from: filepath, ...additional })
-          if (exp.declarationType === 'enum' || exp.declarationType === 'const enum' || exp.declarationType === 'class') {
-            imports.push({
-              name: isDefaultExport ? 'default' : name,
-              as: isDefaultExport ? (defaultAs ?? name) : name,
-              from: filepath,
-              type: true,
-              declarationType: exp.declarationType,
-              ...additional,
-            })
-          }
-        }
-      }
-      else if (exp.type === 'star' && exp.specifier) {
-        if (exp.name) {
-          // export * as foo from './foo'
-          imports.push({ name: exp.name, as: exp.name, from: filepath, ...additional })
-          if (includeTypes && !additional?.type) {
-            imports.push({ name: exp.name, as: exp.name, from: filepath, type: true, ...additional })
-          }
-        }
-        else {
-          // export * from './foo', scan deeper
-          const subfilepath = await resolveSubfileSpecifier(exp.specifier, filepath, options)
+  const isDts = RE_DTS_EXT.test(filepath)
+  if (isDts && !includeTypes)
+    return imports
 
-          if (!subfilepath) {
-            console.warn(`[unimport] failed to resolve "${exp.specifier}" from "${filepath}", skip scanning`)
-            continue
-          }
+  const typeAdditional: Partial<Import> = { type: true }
+  const valueAdditional = isDts ? typeAdditional : undefined
+  const hasStars = scanned.starExports.length > 0 || (includeTypes && scanned.typeStarExports.length > 0)
 
-          const nested = await scanExports(subfilepath, includeTypes, seen, options)
-          imports.push(...(additional
-            ? nested.map(i => ({ ...i, ...additional }))
-            : nested
-          ))
-        }
-      }
-    }
-  }
-
-  const isDts = filepath.match(RE_DTS_EXT)
-
-  if (isDts) {
-    if (includeTypes) {
-      await toImport(exports, { type: true })
-      await toImport(findTypeExports(code), { type: true })
-    }
-  }
-  else {
-    await toImport(exports)
+  if (!hasStars) {
+    pushLocalExports(scanned.valueExports, filepath, defaultAs, imports, valueAdditional)
     if (includeTypes)
-      await toImport(findTypeExports(code), { type: true })
+      pushLocalExports(scanned.typeExports, filepath, defaultAs, imports, typeAdditional)
+    return imports
   }
 
-  return imports
+  const activeSeen = seen ?? new Set<string>([filepath])
+  return (async () => {
+    pushLocalExports(scanned.valueExports, filepath, defaultAs, imports, valueAdditional)
+    await resolveStarExportsAsync(scanned.starExports, filepath, includeTypes, activeSeen, imports, options, valueAdditional)
+    if (includeTypes) {
+      pushLocalExports(scanned.typeExports, filepath, defaultAs, imports, typeAdditional)
+      await resolveStarExportsAsync(scanned.typeStarExports, filepath, includeTypes, activeSeen, imports, options, typeAdditional)
+    }
+    return imports
+  })()
+}
+
+export async function scanExports(filepath: string, includeTypes: boolean, seen = new Set<string>(), options?: ScanDirExportsOptions): Promise<Import[]> {
+  return scanExportsInternal(filepath, includeTypes, seen, options)
 }
