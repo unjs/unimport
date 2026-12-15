@@ -39,4 +39,19 @@ describe('context', () => {
     expect(imports.map(i => i.as)).toContain('bar')
     expect((await unimport.getImportMap()).has('bar')).toBe(true)
   })
+
+  it('applies dynamic imports returned by an async callback', async () => {
+    const unimport = createUnimport({
+      imports: [{ name: 'foo', from: 'foo', as: 'foo' }],
+    })
+
+    await unimport.getImportMap()
+
+    await unimport.modifyDynamicImports(async (imports) => {
+      await Promise.resolve()
+      return [...imports, { name: 'bar', from: 'bar', as: 'bar' }]
+    })
+
+    expect((await unimport.getImportMap()).has('bar')).toBe(true)
+  })
 })
