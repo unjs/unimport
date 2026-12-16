@@ -716,6 +716,9 @@ import { baz } from 'baz'
     ['a `function` property followed by a comparison', 'const x = api.function\nuseFoo < 3'],
     ['identifiers ending in `$function`', 'const x = $function * useFoo()'],
     ['non-ASCII identifiers ending in `function`', 'const x = \u03C0function * useFoo()'],
+    ['type assertion with single-quoted type arg', 'const c = d as Pick<C, \'a\'>\nconst x = useFoo()'],
+    ['type assertion with union string-literal type arg', 'const c = d as Pick<C, \'a\' | \'b\'>\nconst x = useFoo()'],
+    ['type assertion with double-quoted type arg', 'const c = d as Pick<C, "a">\nconst x = useFoo()'],
   ])('does not treat %s as declarations', async (_, code) => {
     const { injectImports } = createUnimport({
       imports: [{ name: 'useFoo', from: 'test-id' }],

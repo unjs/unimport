@@ -1131,6 +1131,9 @@ function parseBindingPattern(
     return idEnd
   }
 
+  if (c === 39 || c === 34)
+    return skipString(code, i, end, c)
+
   return i + 1
 }
 
@@ -2428,14 +2431,18 @@ export function scanCode(
         if (declTop > 0) {
           const dt = declTop - 1
           if (braceDepth === dBrace[dt] && parenDepth === dParen[dt] && bracketDepth === dBracket[dt]) {
-            parseDeclFrom = skipWsAndComments(code, i, len)
-            parseDeclTarget = dTarget[dt]
-            parseDeclIsFor = dIsFor[dt] === 1
-            pendingBraceIsFn = false
-            pendingBraceStart = -1
-            pendingBraceBindings = undefined
-            pendingFnName = undefined
-            continue
+            const nextPos = skipWsAndComments(code, i, len)
+            const nextChar = nextPos < len ? code.charCodeAt(nextPos) : 0
+            if (isIdentStart(nextChar) || nextChar === 91 || nextChar === 123) {
+              parseDeclFrom = nextPos
+              parseDeclTarget = dTarget[dt]
+              parseDeclIsFor = dIsFor[dt] === 1
+              pendingBraceIsFn = false
+              pendingBraceStart = -1
+              pendingBraceBindings = undefined
+              pendingFnName = undefined
+              continue
+            }
           }
         }
         prevKind = K_REGEX_PUNCT
