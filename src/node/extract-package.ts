@@ -1,12 +1,14 @@
 import type { Import, PackagePreset } from '../types'
 import { accessSync, constants, existsSync, promises as fsp } from 'node:fs'
 import os from 'node:os'
-import { resolveModuleExportNames } from 'mlly'
+import { resolveModulePath } from 'exsolve'
 import { dirname, join } from 'pathe'
 import { readPackageJSON, resolvePackageJSON } from 'pkg-types'
+import { scanExportsFast } from './scan-exports-fast'
 
 const CACHE_PATH = /* #__PURE__ */ join(os.tmpdir(), 'unimport')
 const RESOLVE_EXTENSIONS = ['.mjs', '.cjs', '.js', '.mts', '.cts', '.ts', '.tsx', '.jsx', '.json']
+const RE_JSX_EXT = /\.[jt]sx$/
 let CACHE_WRITEABLE: boolean | undefined
 
 export async function resolvePackagePreset(preset: PackagePreset): Promise<Import[]> {
@@ -52,16 +54,49 @@ async function extractExports(name: string, url?: string, cache = true) {
   if (useCache && existsSync(cachePath))
     return JSON.parse(await fsp.readFile(cachePath, 'utf-8'))
 
-  const scanned = await resolveModuleExportNames(name, {
-    url,
-    extensions: RESOLVE_EXTENSIONS,
-  })
+  const names = new Set<string>()
+  await collectExportNames(resolveExportsEntry(name, url), names, new Set())
+  const scanned = [...names]
   /* c8 ignore next 4 */
   if (useCache) {
     await fsp.mkdir(dirname(cachePath), { recursive: true })
     await fsp.writeFile(cachePath, JSON.stringify(scanned), 'utf-8')
   }
   return scanned
+}
+
+function resolveExportsEntry(id: string, from?: string) {
+  return resolveModulePath(id, {
+    from,
+    extensions: RESOLVE_EXTENSIONS,
+    suffixes: ['', '/index'],
+    cache: false,
+  })
+}
+
+async function collectExportNames(filepath: string, names: Set<string>, seen: Set<string>) {
+  if (seen.has(filepath))
+    return
+  seen.add(filepath)
+
+  const code = await fsp.readFile(filepath, 'utf-8')
+  const scanned = scanExportsFast(code, RE_JSX_EXT.test(filepath))
+
+  for (const exp of scanned.valueExports) {
+    if (exp.isDefault)
+      continue
+    for (const name of exp.names || [])
+      names.add(name)
+  }
+  if (scanned.hasDefault)
+    names.add('default')
+
+  for (const exp of scanned.starExports) {
+    if (exp.name)
+      names.add(exp.name)
+    else if (exp.specifier)
+      await collectExportNames(resolveExportsEntry(exp.specifier, filepath), names, seen)
+  }
 }
 
 function isWritable(filename: string): boolean {

@@ -1,7 +1,9 @@
 import type { Import, InlinePreset, MagicStringResult, PathFromResolver, ToExportsOptions, TypeDeclarationOptions } from './types'
+import { statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { resolveModuleURL } from 'exsolve'
 import MagicString from 'magic-string'
-import { resolvePathSync } from 'mlly'
-import { isAbsolute, relative } from 'pathe'
+import { isAbsolute, normalize, relative } from 'pathe'
 import {
   compareStrings,
   findAsTieEnd,
@@ -594,10 +596,19 @@ export function normalizeImports(imports: Import[]): Import[] {
   return imports
 }
 
+const RESOLVE_ID_EXTENSIONS = ['.mjs', '.cjs', '.js', '.json']
+const RESOLVE_ID_SUFFIXES = ['', '/index']
+
 export function resolveIdAbsolute(id: string, parentId?: string) {
-  return resolvePathSync(id, {
-    url: parentId,
+  if (isAbsolute(id) && statSync(id, { throwIfNoEntry: false })?.isFile())
+    return normalize(id)
+  const resolved = resolveModuleURL(id, {
+    from: parentId,
+    extensions: RESOLVE_ID_EXTENSIONS,
+    suffixes: RESOLVE_ID_SUFFIXES,
+    cache: false,
   })
+  return resolved.startsWith('file:') ? normalize(fileURLToPath(resolved)) : resolved
 }
 
 function isFilePath(path: string) {

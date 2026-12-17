@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { resolvePreset } from '../src/preset'
 
 describe('auto-extract', () => {
@@ -93,6 +93,47 @@ export function function4(g: F, h: F) {
       ])
     }
     finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('extracts only the names a package exports', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unimport-auto-extract-names-'))
+    const pkgDir = join(root, 'node_modules/names-fixture-pkg')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(join(pkgDir, 'package.json'), JSON.stringify({
+        name: 'names-fixture-pkg',
+        version: '1.0.0',
+        type: 'module',
+        exports: './index.js',
+      }))
+      await writeFile(join(pkgDir, 'index.js'), [
+        `export * as ns from './ns.js'`,
+        `export * from './shared.js'`,
+        `export * from './more.js'`,
+        `export default class Widget {}`,
+        `export const { a, b: renamed } = {}`,
+        `export function parse(C,g="@"){if(!E)return init.then(()=>parse(C,g))}`,
+        `/* export const commented = 1 */`,
+        `const s = 'export const inString = 1'`,
+      ].join('\n'))
+      await writeFile(join(pkgDir, 'ns.js'), `export const nsOnly = 1\n`)
+      await writeFile(join(pkgDir, 'shared.js'), `export const shared = 1\n`)
+      await writeFile(join(pkgDir, 'more.js'), `export * from './shared'\nexport const more = 1\n`)
+
+      const result = await resolvePreset({
+        package: 'names-fixture-pkg',
+        url: root,
+        cache: false,
+      })
+
+      expect(result.map(i => i.name).sort()).toEqual(['a', 'default', 'more', 'ns', 'parse', 'renamed', 'shared'])
+      expect(warn).not.toHaveBeenCalled()
+    }
+    finally {
+      warn.mockRestore()
       await rm(root, { recursive: true, force: true })
     }
   })

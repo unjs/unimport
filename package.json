@@ -55,7 +55,6 @@
     "estree-walker": "catalog:prod",
     "exsolve": "catalog:prod",
     "magic-string": "catalog:prod",
-    "mlly": "catalog:prod",
     "pathe": "catalog:prod",
     "picomatch": "catalog:prod",
     "pkg-types": "catalog:prod",
