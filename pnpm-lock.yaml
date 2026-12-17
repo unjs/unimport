@@ -163,9 +163,9 @@ catalogs:
     estree-walker:
       specifier: ^3.0.3
       version: 3.0.3
-    local-pkg:
-      specifier: ^1.2.1
-      version: 1.2.1
+    exsolve:
+      specifier: ^1.3.1
+      version: 1.3.1
     magic-string:
       specifier: ^1.2.3
       version: 1.2.3
@@ -226,9 +226,9 @@ importers:
       estree-walker:
         specifier: catalog:prod
         version: 3.0.3
-      local-pkg:
+      exsolve:
         specifier: catalog:prod
-        version: 1.2.1
+        version: 1.3.1
       magic-string:
         specifier: catalog:prod
         version: 1.2.3
@@ -2141,8 +2141,8 @@ packages:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
 
-  exsolve@1.1.1:
-    resolution: {integrity: sha512-9U/jZUgjnSGyntRr6y5Muu1MJcwFl6kPu7k8qLF0IMNfLqvw0NZ4nnVDq0RVoZ0RvCyumib4Ez3KYrVfilrw+g==}
+  exsolve@1.3.1:
+    resolution: {integrity: sha512-txD0+e6e5uj8ZIKtTgH4wl1ZuNgENMTx/LYtdUDZHUj0juUDGBJHG4NGL3hwoNNj362VGP6gI5KjkVniSqkm5g==}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -5243,7 +5243,7 @@ snapshots:
 
   expect-type@1.4.0: {}
 
-  exsolve@1.1.1: {}
+  exsolve@1.3.1: {}
 
   fast-deep-equal@3.1.3: {}
 
@@ -6064,7 +6064,7 @@ snapshots:
   pkg-types@2.3.3:
     dependencies:
       confbox: 0.3.1
-      exsolve: 1.1.1
+      exsolve: 1.3.1
       pathe: 2.0.3
 
   pluralize@8.0.0: {}

@@ -5,8 +5,6 @@ import type { InternalMagicStringResult } from './scan-code'
 import type { UnimportOptions } from './types'
 
 import { promises as fs } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-import { importModule, resolveModule } from 'local-pkg'
 import { detectSyntax } from 'mlly'
 import { isAbsolute, join, resolve } from 'pathe'
 import picomatch from 'picomatch'
@@ -15,6 +13,7 @@ import { createFilter } from 'unplugin-utils'
 import { createUnimport } from './context'
 import { getNativeInject } from './native-inject'
 import { stripCommentsAndStrings } from './regexp'
+import { importModule, resolveModule } from './resolve'
 import { generatePrependBoundarySourceMap, TRANSFORM_META } from './scan-code'
 
 export interface UnimportPluginOptions extends UnimportOptions {
@@ -51,10 +50,10 @@ let injectPluginPromise: Promise<InjectPlugin | undefined> | undefined
 
 function loadInjectPlugin() {
   return injectPluginPromise ??= (async () => {
-    const resolved = resolveModule('rolldown/plugins', { paths: [import.meta.url] })
+    const resolved = resolveModule('rolldown/plugins', import.meta.url)
     if (!resolved)
       return
-    const { injectPlugin } = await importModule<{ injectPlugin?: InjectPlugin }>(pathToFileURL(resolved).href)
+    const { injectPlugin } = await importModule<{ injectPlugin?: InjectPlugin }>(resolved)
     return typeof injectPlugin === 'function' ? injectPlugin : undefined
   })().catch((err) => {
     injectPluginPromise = undefined

@@ -383,68 +383,65 @@ describe('detect-oxc', () => {
 
 describe('detect-oxc loader and fallbacks', () => {
   afterEach(() => {
-    vi.doUnmock('local-pkg')
+    vi.doUnmock('../src/resolve')
     vi.resetModules()
   })
 
-  it('prefers oxc-parser with experimentalRawTransfer when supported', async () => {
+  function mockResolve(installed: string[], importModule: (path: string) => Promise<unknown>, onResolve?: (id: string, from: unknown) => void) {
     vi.resetModules()
-    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
-      resolveModule: () => undefined,
-      importModule: async (id: string) => {
-        if (id === 'oxc-parser') {
-          return {
-            rawTransferSupported: () => true,
-            parseSync: (filename: string, code: string, options?: any) => {
-              parseCalls.push(options)
-              return parseWithOxc(filename, code, { sourceType: 'module' })
-            },
-          }
-        }
-        throw new Error(`unexpected import: ${id}`)
+    vi.doMock('../src/resolve', () => ({
+      resolveModule: (id: string, from?: unknown) => {
+        onResolve?.(id, from)
+        return installed.includes(id) ? `/node_modules/${id}` : undefined
       },
+      importModule,
     }))
+  }
 
-    const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
+  function createOxcContext() {
+    return createUnimport({
       parser: 'oxc',
       imports: [{ name: 'ref', from: 'vue' }],
     }).getInternalContext()
+  }
 
-    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts?v=1')
+  it('prefers oxc-parser with experimentalRawTransfer when supported', async () => {
+    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+    mockResolve(['oxc-parser', 'rolldown/utils'], async (path) => {
+      if (path === '/node_modules/oxc-parser') {
+        return {
+          rawTransferSupported: () => true,
+          parseSync: (filename: string, code: string, options?: any) => {
+            parseCalls.push(options)
+            return parseWithOxc(filename, code, { sourceType: 'module' })
+          },
+        }
+      }
+      throw new Error(`unexpected import: ${path}`)
+    })
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const result = await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/a.ts?v=1')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(parseCalls).toEqual([{ sourceType: 'module', experimentalRawTransfer: true }])
   })
 
   it('resolves packages from the directory of the detector module', async () => {
-    vi.resetModules()
-    const recordedPaths: string[][] = []
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string, options?: { paths?: string[] }) => {
-        recordedPaths.push(options?.paths ?? [])
-        return name === 'oxc-parser'
-      },
-      resolveModule: () => undefined,
-      importModule: async () => ({
+    const recordedFrom: unknown[] = []
+    mockResolve(
+      ['oxc-parser'],
+      async () => ({
         parseSync: (filename: string, code: string) => parseWithOxc(filename, code, { sourceType: 'module' }),
       }),
-    }))
+      (_id, from) => recordedFrom.push(from),
+    )
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
+    await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/a.ts')
 
-    await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts')
-
-    expect(recordedPaths.length).toBeGreaterThan(0)
-    for (const paths of recordedPaths) {
-      const searchUrl = new URL(paths[0])
+    expect(recordedFrom.length).toBeGreaterThan(0)
+    for (const from of recordedFrom) {
+      const searchUrl = new URL(from as string)
       expect(searchUrl.protocol).toBe('file:')
       expect(searchUrl.pathname.endsWith('/')).toBe(true)
       expect(statSync(fileURLToPath(searchUrl)).isDirectory()).toBe(true)
@@ -452,56 +449,34 @@ describe('detect-oxc loader and fallbacks', () => {
   })
 
   it('skips experimentalRawTransfer when rawTransferSupported is absent or false', async () => {
-    vi.resetModules()
     const parseCalls: Array<Record<string, unknown> | null | undefined> = []
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'oxc-parser',
-      resolveModule: () => undefined,
-      importModule: async () => ({
-        // Simulates older oxc-parser without rawTransferSupported
-        parseSync: (filename: string, code: string, options?: any) => {
-          parseCalls.push(options)
-          return parseWithOxc(filename, code, { sourceType: 'module' })
-        },
-      }),
+    mockResolve(['oxc-parser'], async () => ({
+      parseSync: (filename: string, code: string, options?: any) => {
+        parseCalls.push(options)
+        return parseWithOxc(filename, code, { sourceType: 'module' })
+      },
     }))
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
-
-    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/legacy.ts')
+    const result = await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/legacy.ts')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(parseCalls).toEqual([{ sourceType: 'module' }])
   })
 
   it('falls back to standard parseSync and disables raw transfer on RangeError', async () => {
-    vi.resetModules()
     const parseCalls: Array<Record<string, unknown> | null | undefined> = []
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'oxc-parser',
-      resolveModule: () => undefined,
-      importModule: async () => ({
-        rawTransferSupported: () => true,
-        parseSync: (filename: string, code: string, options?: any) => {
-          parseCalls.push(options)
-          if (options?.experimentalRawTransfer)
-            throw new RangeError('Array buffer allocation failed')
-          return parseWithOxc(filename, code, { sourceType: 'module' })
-        },
-      }),
+    mockResolve(['oxc-parser'], async () => ({
+      rawTransferSupported: () => true,
+      parseSync: (filename: string, code: string, options?: any) => {
+        parseCalls.push(options)
+        if (options?.experimentalRawTransfer)
+          throw new RangeError('Array buffer allocation failed')
+        return parseWithOxc(filename, code, { sourceType: 'module' })
+      },
     }))
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
-
+    const ctx = createOxcContext()
     const first = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/win1.ts')
     const second = await detectImportsOxc('const y = ref(2)', ctx, undefined, '/x/win2.ts')
     expect(first.matchedImports.map(i => i.name)).toEqual(['ref'])
@@ -514,17 +489,11 @@ describe('detect-oxc loader and fallbacks', () => {
   })
 
   it('falls back to rolldown/utils when oxc-parser is not installed', async () => {
-    vi.resetModules()
-    let importedId: string | undefined
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'rolldown',
-      resolveModule: () => undefined,
-      importModule: async (id: string) => {
-        importedId = id
-        return { parseSync: parseWithRolldown }
-      },
-    }))
+    const importedPaths: string[] = []
+    mockResolve(['rolldown/utils'], async (path) => {
+      importedPaths.push(path)
+      return { parseSync: parseWithRolldown }
+    })
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
     const ctx = createUnimport({
@@ -538,78 +507,56 @@ describe('detect-oxc loader and fallbacks', () => {
       undefined,
       '/x/fallback.ts',
     )
-    expect(importedId).toBe('rolldown/utils')
+    expect(importedPaths).toEqual(['/node_modules/rolldown/utils'])
     expect(result.matchedImports.map(i => i.name)).toEqual(['defineEventHandler'])
   })
 
   it('falls back to rolldown/utils when oxc-parser resolves but fails to load', async () => {
-    vi.resetModules()
-    const importedIds: string[] = []
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
-      resolveModule: () => undefined,
-      importModule: async (id: string) => {
-        importedIds.push(id)
-        if (id === 'oxc-parser')
-          throw new Error('Cannot find native binding for oxc-parser')
-        return { parseSync: parseWithRolldown }
-      },
-    }))
+    const importedPaths: string[] = []
+    mockResolve(['oxc-parser', 'rolldown/utils'], async (path) => {
+      importedPaths.push(path)
+      if (path === '/node_modules/oxc-parser')
+        throw new Error('Cannot find native binding for oxc-parser')
+      return { parseSync: parseWithRolldown }
+    })
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
-
-    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/binding-fallback.ts')
-    expect(importedIds).toEqual(['oxc-parser', 'rolldown/utils'])
+    const result = await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/binding-fallback.ts')
+    expect(importedPaths).toEqual(['/node_modules/oxc-parser', '/node_modules/rolldown/utils'])
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
   })
 
   it('preserves the original oxc-parser load error when rolldown fallback also fails', async () => {
-    vi.resetModules()
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
-      resolveModule: () => undefined,
-      importModule: async (id: string) => {
-        if (id === 'oxc-parser')
-          throw new Error('oxc native binding missing')
-        throw new Error('rolldown load failed')
-      },
-    }))
+    mockResolve(['oxc-parser', 'rolldown/utils'], async (path) => {
+      if (path === '/node_modules/oxc-parser')
+        throw new Error('oxc native binding missing')
+      throw new Error('rolldown load failed')
+    })
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
+    await expect(detectImportsOxc('ref(1)', createOxcContext(), undefined, '/x/both-fail.ts'))
+      .rejects
+      .toThrow('oxc native binding missing')
+  })
 
-    await expect(detectImportsOxc('ref(1)', ctx, undefined, '/x/both-fail.ts'))
+  it('preserves the oxc-parser load error when rolldown is not installed', async () => {
+    mockResolve(['oxc-parser'], async () => {
+      throw new Error('oxc native binding missing')
+    })
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    await expect(detectImportsOxc('ref(1)', createOxcContext(), undefined, '/x/oxc-fail.ts'))
       .rejects
       .toThrow('oxc native binding missing')
   })
 
   it('throws a clear error when neither oxc-parser nor rolldown is installed', async () => {
-    vi.resetModules()
-
-    vi.doMock('local-pkg', () => ({
-      isPackageExists: () => false,
-      resolveModule: () => undefined,
-      importModule: async () => {
-        throw new Error('should not import')
-      },
-    }))
+    mockResolve([], async () => {
+      throw new Error('should not import')
+    })
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
-    const ctx = createUnimport({
-      parser: 'oxc',
-      imports: [{ name: 'ref', from: 'vue' }],
-    }).getInternalContext()
-
-    await expect(detectImportsOxc('ref(1)', ctx, undefined, '/x/missing.ts'))
+    await expect(detectImportsOxc('ref(1)', createOxcContext(), undefined, '/x/missing.ts'))
       .rejects
       .toThrow('[unimport] the `oxc` parser requires either `rolldown` or `oxc-parser` to be installed.')
   })

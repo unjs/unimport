@@ -1,9 +1,8 @@
 import type { Program } from 'estree'
 import type MagicString from 'magic-string'
 import type { InjectImportsOptions, UnimportContext } from './types'
-import { pathToFileURL } from 'node:url'
-import { importModule, isPackageExists, resolveModule } from 'local-pkg'
 import { createEstreeDetector } from './detect-estree'
+import { importModule, resolveModule } from './resolve'
 
 interface OxcParseOptions {
   sourceType?: 'module' | 'script'
@@ -27,16 +26,15 @@ let detector: Detector | undefined
 let detectorPromise: Promise<Detector> | undefined
 
 async function loadDetector(): Promise<Detector> {
-  const paths = [new URL('.', import.meta.url).href]
+  const from = new URL('.', import.meta.url).href
   let parseSync: ParseSync | undefined
   let useRawTransfer = false
   let oxcError: unknown
 
-  if (isPackageExists('oxc-parser', { paths })) {
+  const oxcPath = resolveModule('oxc-parser', from)
+  if (oxcPath) {
     try {
-      const resolved = resolveModule('oxc-parser', { paths })
-      const url = resolved ? pathToFileURL(resolved).href : 'oxc-parser'
-      const oxc = await importModule<OxcParserModule>(url)
+      const oxc = await importModule<OxcParserModule>(oxcPath)
       parseSync = oxc.parseSync
       useRawTransfer = typeof oxc.rawTransferSupported === 'function' && oxc.rawTransferSupported()
     }
@@ -45,11 +43,10 @@ async function loadDetector(): Promise<Detector> {
     }
   }
 
-  if (!parseSync && isPackageExists('rolldown', { paths })) {
+  const rolldownPath = parseSync ? undefined : resolveModule('rolldown/utils', from)
+  if (rolldownPath) {
     try {
-      const resolved = resolveModule('rolldown/utils', { paths })
-      const url = resolved ? pathToFileURL(resolved).href : 'rolldown/utils'
-      parseSync = (await importModule<{ parseSync: ParseSync }>(url)).parseSync
+      parseSync = (await importModule<{ parseSync: ParseSync }>(rolldownPath)).parseSync
     }
     catch (err) {
       throw oxcError ?? err
