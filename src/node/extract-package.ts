@@ -2,8 +2,7 @@ import type { Import, PackagePreset } from '../types'
 import { accessSync, constants, existsSync, promises as fsp } from 'node:fs'
 import os from 'node:os'
 import { resolveModulePath } from 'exsolve'
-import { dirname, join } from 'pathe'
-import { readPackageJSON, resolvePackageJSON } from 'pkg-types'
+import { basename, dirname, join } from 'pathe'
 import { scanExportsFast } from './scan-exports-fast'
 
 const CACHE_PATH = /* #__PURE__ */ join(os.tmpdir(), 'unimport')
@@ -35,10 +34,7 @@ export async function resolvePackagePreset(preset: PackagePreset): Promise<Impor
 }
 
 async function extractExports(name: string, url?: string, cache = true) {
-  const packageJsonPath = await resolvePackageJSON(name, { url })
-  const packageJson = await readPackageJSON(packageJsonPath)
-  const version = packageJson.version
-  const cachePath = join(CACHE_PATH, `${name}@${version}`, 'exports.json')
+  const entry = resolveExportsEntry(name, url)
 
   /* c8 ignore next 8 */
   if (cache && CACHE_WRITEABLE === undefined) {
@@ -50,15 +46,16 @@ async function extractExports(name: string, url?: string, cache = true) {
     }
   }
 
-  const useCache = cache && version && CACHE_WRITEABLE
-  if (useCache && existsSync(cachePath))
+  const version = cache && CACHE_WRITEABLE ? await readPackageVersion(entry) : undefined
+  const cachePath = version && join(CACHE_PATH, `${name}@${version}`, 'exports.json')
+  if (cachePath && existsSync(cachePath))
     return JSON.parse(await fsp.readFile(cachePath, 'utf-8'))
 
   const names = new Set<string>()
-  await collectExportNames(resolveExportsEntry(name, url), names, new Set())
+  await collectExportNames(entry, names, new Set())
   const scanned = [...names]
   /* c8 ignore next 4 */
-  if (useCache) {
+  if (cachePath) {
     await fsp.mkdir(dirname(cachePath), { recursive: true })
     await fsp.writeFile(cachePath, JSON.stringify(scanned), 'utf-8')
   }
@@ -72,6 +69,19 @@ function resolveExportsEntry(id: string, from?: string) {
     suffixes: ['', '/index'],
     cache: false,
   })
+}
+
+async function readPackageVersion(entry: string): Promise<string | undefined> {
+  let dir = dirname(entry)
+  while (true) {
+    const packageJsonPath = join(dir, 'package.json')
+    if (existsSync(packageJsonPath))
+      return JSON.parse(await fsp.readFile(packageJsonPath, 'utf-8')).version
+    const parent = dirname(dir)
+    if (parent === dir || basename(parent) === 'node_modules')
+      return undefined
+    dir = parent
+  }
 }
 
 async function collectExportNames(filepath: string, names: Set<string>, seen: Set<string>) {

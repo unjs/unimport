@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { resolvePreset } from '../src/preset'
 
@@ -135,6 +136,34 @@ export function function4(g: F, h: F) {
     finally {
       warn.mockRestore()
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('caches extracted names by package version', async () => {
+    const cacheRoot = join(tmpdir(), 'unimport')
+    const createdCacheRoot = !existsSync(cacheRoot)
+    await mkdir(cacheRoot, { recursive: true })
+    const root = await mkdtemp(join(tmpdir(), 'unimport-auto-extract-cache-'))
+    const name = `cache-fixture-${basename(root)}`
+    const pkgDir = join(root, 'node_modules', name)
+    const cacheDir = join(cacheRoot, `${name}@1.2.3`)
+    try {
+      await mkdir(join(pkgDir, 'dist'), { recursive: true })
+      await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name, version: '1.2.3', main: './dist/index.mjs' }))
+      await writeFile(join(pkgDir, 'dist/index.mjs'), 'export const first = 1\n')
+
+      vi.resetModules()
+      const { resolvePreset } = await import('../src/preset')
+      expect(await resolvePreset({ package: name, url: root })).toEqual([{ from: name, name: 'first' }])
+      expect(existsSync(join(cacheDir, 'exports.json'))).toBe(true)
+
+      await writeFile(join(pkgDir, 'dist/index.mjs'), 'export const second = 1\n')
+      expect(await resolvePreset({ package: name, url: root })).toEqual([{ from: name, name: 'first' }])
+      expect(await resolvePreset({ package: name, url: root, cache: false })).toEqual([{ from: name, name: 'second' }])
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(createdCacheRoot ? cacheRoot : cacheDir, { recursive: true, force: true })
     }
   })
 })

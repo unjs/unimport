@@ -57,7 +57,6 @@
     "magic-string": "catalog:prod",
     "pathe": "catalog:prod",
     "picomatch": "catalog:prod",
-    "pkg-types": "catalog:prod",
     "scule": "catalog:prod",
     "strip-literal": "catalog:prod",
     "tinyglobby": "catalog:prod",
