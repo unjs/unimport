@@ -1,5 +1,5 @@
 import MagicString from 'magic-string'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import Unimport from '../src/unplugin'
 
 const id = '/src/a.ts'
@@ -75,5 +75,45 @@ describe('unplugin', () => {
     expect(mergedResult.code).toBe(`import { helper, other } from 'my-lib'\nexport const v = helper(other)\n`)
     expect(mergedResult.map.sources).toEqual([id])
     expect(Math.max(...segmentsPerLine(mergedResult.map.mappings))).toBeGreaterThan(1)
+  })
+
+  it('uses fast prepend sourcemap parity and skips unchanged files with oxc parser and vue addons', async () => {
+    const plugin = Unimport.raw(
+      {
+        parser: 'oxc',
+        imports: [{ name: 'helper', from: 'my-lib' }],
+        addons: {
+          vueTemplate: true,
+          vueDirectives: true,
+        },
+        virtualImports: ['#imports'],
+      },
+      { framework: 'vite', versions: {} },
+    )
+    const hook = plugin.transform
+    const handler = typeof hook === 'function' ? hook : hook!.handler
+
+    expect(await handler.call({} as never, 'export const one = 1;\n', id)).toBeUndefined()
+    expect(await handler.call({} as never, 'export function f(helper: number) { return helper }\n', id)).toBeUndefined()
+
+    const msPure = new MagicString(code)
+    msPure.prepend(`import { helper } from 'my-lib';\n`)
+    const expectedMappings = msPure.generateMap({ hires: 'boundary', source: id }).mappings
+    const generateMapSpy = vi.spyOn(MagicString.prototype, 'generateMap')
+    try {
+      const pureResult = await handler.call({} as never, code, id) as { code: string, map: { mappings: string, sources: string[] } }
+      expect(pureResult.code).toBe(msPure.toString())
+      expect(pureResult.map.mappings).toBe(expectedMappings)
+      expect(pureResult.map.sources).toEqual([id])
+      expect(generateMapSpy).not.toHaveBeenCalled()
+    }
+    finally {
+      generateMapSpy.mockRestore()
+    }
+
+    const virtualInput = `import { helper as h } from '#imports'\nexport const v = h()\n`
+    const virtualResult = await handler.call({} as never, virtualInput, id) as { code: string, map: { mappings: string, sources: string[] } }
+    expect(virtualResult.code).toBe(`import { helper as h } from 'my-lib';\n\nexport const v = h()\n`)
+    expect(virtualResult.map.sources).toEqual([id])
   })
 })

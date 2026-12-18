@@ -34,6 +34,7 @@ export interface TransformFastMeta {
 export const TRANSFORM_META = Symbol('unimport:transform-meta')
 export const SCANNED_STATIC_IMPORTS = Symbol('unimport:scanned-static-imports')
 export const VIRTUAL_MUTATED = Symbol('unimport:virtual-mutated')
+export const SHOULD_TRANSFORM = Symbol('unimport:should-transform')
 
 export interface InternalMagicStringResult extends MagicStringResult {
   [TRANSFORM_META]?: TransformFastMeta
@@ -179,6 +180,8 @@ export function hasAnyImportCandidate(
             break
         }
         const idLen = i - start
+        if (start > 0 && code.charCodeAt(start - 1) === 46 && (start < 2 || code.charCodeAt(start - 2) !== 46))
+          continue
         if (idLen >= minLen && idLen <= maxLen && (idLen >= 32 || ((lenMask >>> idLen) & 1))) {
           if (idLen === 1) {
             if (singleChar[c] && map.has(code.slice(start, i)))
@@ -207,6 +210,8 @@ export function hasAnyImportCandidate(
       while (i < len && isIdentPart(code.charCodeAt(i)))
         i++
       const idLen = i - start
+      if (start > 0 && code.charCodeAt(start - 1) === 46 && (start < 2 || code.charCodeAt(start - 2) !== 46))
+        continue
       if (idLen >= minLen && idLen <= maxLen && (idLen >= 32 || ((lenMask >>> idLen) & 1)) && map.has(code.slice(start, i)))
         return true
     }

@@ -1,6 +1,7 @@
 import type { InternalDetectImportResult } from './detect-regex'
 import type { InternalMagicStringResult } from './scan-code'
 import type {
+  Addon,
   Import,
   ImportInjectionResult,
   InjectImportsOptions,
@@ -14,7 +15,7 @@ import type {
 import MagicString from 'magic-string'
 import { version } from '../package.json'
 import { configureAddons } from './addons/addons'
-import { detectImports } from './detect'
+import { detectImports, detectImportsSync } from './detect'
 import { detectImportsRegexSync } from './detect-regex'
 import { scanDirExports, scanExports } from './node/scan-dirs'
 import { resolveBuiltinPresets } from './preset'
@@ -26,6 +27,7 @@ import {
   invalidateImportMapFilter,
   SCANNED_STATIC_IMPORTS,
   setImportMapFilter,
+  SHOULD_TRANSFORM,
   TRANSFORM_META,
   VIRTUAL_MUTATED,
 } from './scan-code'
@@ -319,10 +321,16 @@ async function injectImports(
   let hasStringifiedHook = false
   if (addons.length > 0) {
     for (let i = 0; i < addons.length; i++) {
-      const addon = addons[i]
+      const addon = addons[i] as Addon & { [SHOULD_TRANSFORM]?: (code: string) => boolean }
       if (addon.transform) {
-        s ??= new MagicString(original)
-        await addon.transform.call(ctx, s, id)
+        const shouldTransform = addon[SHOULD_TRANSFORM]
+        if (!shouldTransform || shouldTransform(original)) {
+          const allocatedHere = !s
+          s ??= new MagicString(original)
+          await addon.transform.call(ctx, s, id)
+          if (allocatedHere && shouldTransform && !s.hasChanged())
+            s = undefined
+        }
       }
       if (addon.matchImports)
         hasMatchImportsAddon = true
@@ -345,12 +353,16 @@ async function injectImports(
   }
 
   const isRegexParser = !options?.parser || options.parser === 'regex'
-  const detectResult = (isRegexParser && !hasMatchImportsAddon
-    ? detectImportsRegexSync(s ?? original, ctx, map, options)
-    : await detectImports(s ?? original, ctx, options, id)) as InternalDetectImportResult
+  const detectResult = (
+    !hasMatchImportsAddon
+      ? (isRegexParser
+          ? detectImportsRegexSync(s ?? original, ctx, map, options)
+          : detectImportsSync(s ?? original, ctx, map, options, id) ?? await detectImports(s ?? original, ctx, options, id))
+      : await detectImports(s ?? original, ctx, options, id)
+  ) as InternalDetectImportResult
 
   const { isCJSContext, matchedImports, firstOccurrence } = detectResult
-  if (!isRegexParser || detectResult[VIRTUAL_MUTATED])
+  if (detectResult[VIRTUAL_MUTATED])
     s = detectResult.s
 
   const imports = ctx.options.resolveId

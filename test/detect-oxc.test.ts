@@ -379,6 +379,88 @@ describe('detect-oxc', () => {
     expect(leftTypes).toEqual(['CallExpression', 'CallExpression'])
     expect([...unmatched].sort()).toEqual(['console', 'ref'])
   })
+
+  it('skips detection for member access while still importing spread identifiers', async () => {
+    const memberCode = 'export const x: number = obj.ref + _ctx.defineEventHandler'
+    const acornCtx = createUnimport({
+      parser: 'acorn',
+      imports: [
+        { name: 'defineEventHandler', from: 'h3' },
+        { name: 'ref', from: 'vue' },
+      ],
+    })
+    const acornMember = await acornCtx.injectImports(memberCode, '/x/member.ts')
+    expect(acornMember.imports).toEqual([])
+    expect(acornMember.code).toBe(memberCode)
+
+    const memberOnly = await ctx.injectImports(memberCode, '/x/member.ts')
+    expect(memberOnly.imports).toEqual([])
+    expect(memberOnly.code).toBe(memberCode)
+
+    const spread = await ctx.injectImports('export const arr = [...ref]', '/x/spread.ts')
+    expect(spread.imports.map(i => i.name)).toEqual(['ref'])
+  })
+
+  it.each(['acorn', 'oxc'] as const)('preserves explicit virtual imports when matchImports filters auto imports (%s)', async (parser) => {
+    const virtualCtx = createUnimport({
+      parser,
+      imports: [{ name: 'ref', from: 'vue' }],
+      virtualImports: ['#imports'],
+      addons: [{ matchImports: () => [] }],
+    })
+    const result = await virtualCtx.injectImports(
+      'import { ref as localRef } from \'#imports\';\nexport const value = localRef(0)',
+      '/x/explicit-virtual.ts',
+    )
+    expect(result.imports.map(i => ({ name: i.name, as: i.as, from: i.from })))
+      .toEqual([{ name: 'ref', as: 'localRef', from: 'vue' }])
+    expect(result.code).toBe('import { ref as localRef } from \'vue\';\n\nexport const value = localRef(0)')
+  })
+
+  it('keeps default parameter evaluation separate from function body bindings', async () => {
+    const defaultShadowCtx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    const code = `export function f(x = ref(0)) { const ref = 1; return x + ref }`
+    const res = await defaultShadowCtx.injectImports(code, '/x/param-body.ts')
+    expect(res.imports.map(i => i.name)).toEqual(['ref'])
+  })
+
+  it('works with vueTemplate and vueDirectives addons across plain TS and Vue SFCs', async () => {
+    const vueCtx = createUnimport({
+      parser: 'oxc',
+      imports: [
+        { name: 'ref', from: 'vue' },
+        { name: 'computed', from: 'vue' },
+      ],
+      addons: {
+        vueTemplate: true,
+        vueDirectives: true,
+      },
+      virtualImports: ['#imports'],
+    })
+
+    const plainTs = await vueCtx.injectImports('export const n: number = 1', '/x/plain.ts')
+    expect(plainTs.imports).toEqual([])
+    expect(plainTs.code).toBe('export const n: number = 1')
+
+    const nonMatchingCtx = await vueCtx.injectImports(
+      'export function render(_ctx) { const c = ref(0); return _ctx.localProp + c.value }',
+      '/x/comp.vue',
+    )
+    expect(nonMatchingCtx.imports.map(i => i.name)).toEqual(['ref'])
+    expect(nonMatchingCtx.code).toContain(`import { ref } from 'vue';`)
+
+    const matchingCtx = await vueCtx.injectImports(
+      'export function render(_ctx) { const c = ref(0); return _ctx.computed + c.value }',
+      '/x/comp2.vue',
+    )
+    expect(matchingCtx.imports.map(i => i.name)).toEqual(['ref'])
+    expect(matchingCtx.code).toContain('__unimport_computed')
+    expect(matchingCtx.code).toContain(`import { ref } from 'vue';`)
+  })
 })
 
 describe('detect-oxc loader and fallbacks', () => {
