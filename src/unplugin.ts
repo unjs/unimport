@@ -49,7 +49,7 @@ let injectPluginPromise: Promise<InjectPlugin | undefined> | undefined
 
 function loadInjectPlugin() {
   return injectPluginPromise ??= (async () => {
-    const resolved = resolveModule('rolldown/plugins', import.meta.url)
+    const resolved = resolveModule('rolldown/plugins', new URL('.', import.meta.url).href)
     if (!resolved)
       return
     const { injectPlugin } = await importModule<{ injectPlugin?: InjectPlugin }>(resolved)
