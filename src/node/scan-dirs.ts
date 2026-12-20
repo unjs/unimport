@@ -147,7 +147,7 @@ export function normalizeScanDirs(dirs: (string | ScanDir)[], options?: ScanDirE
 interface ScannedDirFiles {
   files: string[]
   fileDirIndices: number[] | undefined
-  dirMatchers: ((input: string) => boolean)[] | undefined
+  dirMatchers: (((input: string) => boolean) | undefined)[] | undefined
 }
 
 interface ParsedGlobPattern {
@@ -249,6 +249,13 @@ function escapeLeadingBang(pattern: string): string {
   return pattern[0] === '!' && pattern[1] !== '(' ? `\\${pattern}` : pattern
 }
 
+function buildAbsolutePattern(absBase: string, remainder: string, isDynamic: boolean): string {
+  const escapedBase = escapePath(absBase)
+  if (!isDynamic)
+    return escapedBase
+  return escapedBase.endsWith('/') ? `${escapedBase}${remainder}` : `${escapedBase}/${remainder}`
+}
+
 function isSubpath(child: string, parent: string): boolean {
   if (child === parent)
     return false
@@ -281,7 +288,8 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
   const dirGlobs = dirs.map(i => i.glob)
   const fallbackCwd = resolve(options?.cwd || process.cwd())
 
-  const positives: string[] = []
+  const positives: Array<{ parsed: ParsedGlobPattern, absBase: string }> = []
+  const positiveAbsPatterns: (string | undefined)[] = Array.from({ length: dirGlobs.length })
   const negations: ParsedNegation[] = []
 
   for (let i = 0; i < dirGlobs.length; i++) {
@@ -289,7 +297,10 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
     if (!pattern)
       continue
     if (pattern[0] !== '!' || pattern[1] === '(') {
-      positives.push(pattern)
+      const parsed = extractStaticBase(pattern)
+      const absBase = parsed.base ? resolve(fallbackCwd, parsed.base) : fallbackCwd
+      positives.push({ parsed, absBase })
+      positiveAbsPatterns[i] = buildAbsolutePattern(absBase, parsed.remainder, parsed.isDynamic)
     }
     else if (pattern[1] !== '!' || pattern[2] === '(') {
       const parsed = extractStaticBase(pattern.slice(1))
@@ -300,13 +311,8 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
         remainder: parsed.remainder,
         isDynamic: parsed.isDynamic,
         getMatcher() {
-          if (!compiled) {
-            const escapedBase = escapePath(absBase)
-            const fullPattern = parsed.isDynamic
-              ? (escapedBase.endsWith('/') ? `${escapedBase}${parsed.remainder}` : `${escapedBase}/${parsed.remainder}`)
-              : escapedBase
-            compiled = pm(fullPattern, { posix: true })
-          }
+          if (!compiled)
+            compiled = pm(buildAbsolutePattern(absBase, parsed.remainder, parsed.isDynamic), { posix: true })
           return compiled
         },
       })
@@ -333,8 +339,7 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
   const groupsByCwd = new Map<string, string[]>()
 
   for (let i = 0; i < positives.length; i++) {
-    const parsed = extractStaticBase(positives[i])
-    const absBase = parsed.base ? resolve(fallbackCwd, parsed.base) : fallbackCwd
+    const { parsed, absBase } = positives[i]
     const kind = statPath(absBase)
     if (kind === 'missing')
       continue
@@ -468,14 +473,15 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
     }
   }
 
-  const dirMatchers = dirGlobs.map(g => pm(g))
+  const dirMatchers = positiveAbsPatterns.map(p => p ? pm(p, { posix: true }) : undefined)
   const buckets: (string[] | undefined)[] = Array.from({ length: dirMatchers.length })
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i]
     let index = -1
     for (let j = 0; j < dirMatchers.length; j++) {
-      if (dirMatchers[j](file)) {
+      const match = dirMatchers[j]
+      if (match && match(file)) {
         index = j
         break
       }
@@ -541,7 +547,7 @@ export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanD
     for (let i = 0; i < normalizedDirs.length; i++) {
       const dir = normalizedDirs[i]
       if (!dir.glob.startsWith('!') && dir.types)
-        typeMatchers.push(dirMatchers ? dirMatchers[i] : pm(dir.glob))
+        typeMatchers.push(dirMatchers?.[i] ?? pm(dir.glob))
     }
   }
 

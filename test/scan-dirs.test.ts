@@ -1228,6 +1228,12 @@ describe('scan-dirs', () => {
         { cwd: root },
       )
       expect(normalizedFiles).toEqual([join(root, 'composables/a.ts')])
+
+      const multiRelFiles = await scanFilesFromDir(
+        [{ glob: 'utils/*.ts' }, { glob: 'missing/*/../../composables/*.ts' }, { glob: '!composables/*.ignore.ts' }],
+        { cwd: root },
+      )
+      expect(multiRelFiles).toEqual([join(root, 'utils/u.ts'), join(root, 'composables/a.ts')])
     })
   })
 })
