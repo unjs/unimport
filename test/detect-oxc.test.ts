@@ -269,8 +269,8 @@ describe('detect-oxc', () => {
       if (rawTransferSupported()) {
         const rawAst = parseWithOxc(sample.id, sample.code, {
           sourceType: 'module',
-          experimentalRawTransfer: true,
-        } as any).program as Program
+          rawTransfer: true,
+        }).program as Program
         const rawScopes = traveseScopes(rawAst)
 
         expect([...rawScopes.unmatched].sort()).toEqual([...jsonScopes.unmatched].sort())
@@ -431,6 +431,34 @@ describe('detect-oxc loader and fallbacks', () => {
     const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts?v=1')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(parseCalls).toStrictEqual([{ sourceType: 'module', [optionName]: true }])
+  })
+
+  it.runIf(rawTransferSupported())('passes `rawTransfer` to the installed oxc-parser', async () => {
+    vi.resetModules()
+    const parseCalls: Array<Record<string, unknown>> = []
+
+    vi.doMock('local-pkg', () => ({
+      isPackageExists: (name: string) => name === 'oxc-parser',
+      resolveModule: () => undefined,
+      importModule: async () => ({
+        rawTransferSupported,
+        parseSync: (filename: string, code: string, options?: any) => {
+          if (filename)
+            parseCalls.push({ ...options })
+          return parseWithOxc(filename, code, options)
+        },
+      }),
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const ctx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    }).getInternalContext()
+
+    const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/installed.ts')
+    expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(parseCalls).toStrictEqual([{ sourceType: 'module', rawTransfer: true }])
   })
 
   it('resolves packages from the directory of the detector module', async () => {
