@@ -2,6 +2,7 @@ import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
 import type { FastExport } from './scan-exports-fast'
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { posix } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolve as mllyResolve } from 'mlly'
@@ -180,7 +181,11 @@ function isGlobMeta(str: string, index: number): boolean {
 }
 
 function extractStaticBase(pattern: string): ParsedGlobPattern {
-  const normalized = IS_WIN ? pattern.replace(RE_WIN32_NON_ESCAPE_BACKSLASH, '/') : pattern
+  if (!pattern)
+    return { base: '', remainder: '', isDynamic: false }
+
+  const slashNormalized = IS_WIN ? pattern.replace(RE_WIN32_NON_ESCAPE_BACKSLASH, '/') : pattern
+  const normalized = posix.normalize(slashNormalized)
   const trimmed = normalized.length > 1 && normalized.endsWith('/') && !(normalized.length === 3 && normalized[1] === ':')
     ? normalized.slice(0, -1)
     : normalized
