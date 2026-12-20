@@ -387,9 +387,26 @@ describe('detect-oxc loader and fallbacks', () => {
     vi.resetModules()
   })
 
-  it('prefers oxc-parser with experimentalRawTransfer when supported', async () => {
+  const rawTransferOptionNames = ['rawTransfer', 'experimentalRawTransfer'] as const
+
+  function createRawTransferParseSync(
+    optionName: typeof rawTransferOptionNames[number],
+    parseCalls: Array<Record<string, unknown>>,
+    onRawTransfer?: () => void,
+  ) {
+    return (filename: string, code: string, options?: any) => {
+      const rawTransfer = options?.[optionName] === true
+      if (filename)
+        parseCalls.push({ ...options })
+      if (rawTransfer)
+        onRawTransfer?.()
+      return parseWithOxc(filename, code, { sourceType: 'module' })
+    }
+  }
+
+  it.each(rawTransferOptionNames)('prefers oxc-parser with `%s` when it is the supported option', async (optionName) => {
     vi.resetModules()
-    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+    const parseCalls: Array<Record<string, unknown>> = []
 
     vi.doMock('local-pkg', () => ({
       isPackageExists: (name: string) => name === 'oxc-parser' || name === 'rolldown',
@@ -398,10 +415,7 @@ describe('detect-oxc loader and fallbacks', () => {
         if (id === 'oxc-parser') {
           return {
             rawTransferSupported: () => true,
-            parseSync: (filename: string, code: string, options?: any) => {
-              parseCalls.push(options)
-              return parseWithOxc(filename, code, { sourceType: 'module' })
-            },
+            parseSync: createRawTransferParseSync(optionName, parseCalls),
           }
         }
         throw new Error(`unexpected import: ${id}`)
@@ -416,7 +430,7 @@ describe('detect-oxc loader and fallbacks', () => {
 
     const result = await detectImportsOxc('const x = ref(1)', ctx, undefined, '/x/a.ts?v=1')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
-    expect(parseCalls).toEqual([{ sourceType: 'module', experimentalRawTransfer: true }])
+    expect(parseCalls).toStrictEqual([{ sourceType: 'module', [optionName]: true }])
   })
 
   it('resolves packages from the directory of the detector module', async () => {
@@ -451,7 +465,7 @@ describe('detect-oxc loader and fallbacks', () => {
     }
   })
 
-  it('skips experimentalRawTransfer when rawTransferSupported is absent or false', async () => {
+  it('skips raw transfer when rawTransferSupported is absent or false', async () => {
     vi.resetModules()
     const parseCalls: Array<Record<string, unknown> | null | undefined> = []
 
@@ -478,21 +492,18 @@ describe('detect-oxc loader and fallbacks', () => {
     expect(parseCalls).toEqual([{ sourceType: 'module' }])
   })
 
-  it('falls back to standard parseSync and disables raw transfer on RangeError', async () => {
+  it.each(rawTransferOptionNames)('falls back to standard parseSync and disables `%s` on RangeError', async (optionName) => {
     vi.resetModules()
-    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+    const parseCalls: Array<Record<string, unknown>> = []
 
     vi.doMock('local-pkg', () => ({
       isPackageExists: (name: string) => name === 'oxc-parser',
       resolveModule: () => undefined,
       importModule: async () => ({
         rawTransferSupported: () => true,
-        parseSync: (filename: string, code: string, options?: any) => {
-          parseCalls.push(options)
-          if (options?.experimentalRawTransfer)
-            throw new RangeError('Array buffer allocation failed')
-          return parseWithOxc(filename, code, { sourceType: 'module' })
-        },
+        parseSync: createRawTransferParseSync(optionName, parseCalls, () => {
+          throw new RangeError('Array buffer allocation failed')
+        }),
       }),
     }))
 
@@ -506,8 +517,8 @@ describe('detect-oxc loader and fallbacks', () => {
     const second = await detectImportsOxc('const y = ref(2)', ctx, undefined, '/x/win2.ts')
     expect(first.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(second.matchedImports.map(i => i.name)).toEqual(['ref'])
-    expect(parseCalls).toEqual([
-      { sourceType: 'module', experimentalRawTransfer: true },
+    expect(parseCalls).toStrictEqual([
+      { sourceType: 'module', [optionName]: true },
       { sourceType: 'module' },
       { sourceType: 'module' },
     ])
