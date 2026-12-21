@@ -2,8 +2,9 @@ import type { Program } from 'estree'
 import type MagicString from 'magic-string'
 import type { InternalDetectImportResult } from './detect-regex'
 import type { Import, InjectImportsOptions, UnimportContext } from './types'
-import { importModule, isPackageExists } from 'local-pkg'
+import process from 'node:process'
 import { createEstreeDetector } from './detect-estree'
+import { importModule, resolveModule } from './resolve'
 
 type Parse = (code: string, options: { sourceType: 'module', ecmaVersion: 'latest', locations: boolean }) => unknown
 type Detector = ReturnType<typeof createEstreeDetector>
@@ -12,12 +13,13 @@ let detector: Detector | undefined
 let detectorPromise: Promise<Detector> | undefined
 
 async function loadDetector(): Promise<Detector> {
-  if (!isPackageExists('acorn')) {
+  const acornPath = resolveModule('acorn', [new URL('.', import.meta.url).href, process.cwd()])
+  if (!acornPath) {
     throw new Error(
       '[unimport] the `acorn` parser requires `acorn` to be installed.',
     )
   }
-  const { parse } = await importModule<{ parse: Parse }>('acorn')
+  const { parse } = await importModule<{ parse: Parse }>(acornPath)
   return createEstreeDetector(code => parse(code, {
     sourceType: 'module',
     ecmaVersion: 'latest',

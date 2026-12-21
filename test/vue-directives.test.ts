@@ -1,5 +1,4 @@
 import process from 'node:process'
-import { findStaticImports } from 'mlly'
 import { describe, expect, it } from 'vitest'
 import { compileTemplate } from 'vue/compiler-sfc'
 import { resolvePresets } from '../playground/configure-directives'
@@ -162,8 +161,7 @@ describe('vue-directives', () => {
         }"
       `)
       const transformed = replaceRoot((await ctx.injectImports(defaultDirective.code, 'a.vue')).code.toString())
-      const imports = findStaticImports(transformed)
-      expect(imports.some(i => i.imports.includes('_resolveDirective')), '_resolveDirective import should be present').toBeTruthy()
+      expect(transformed, '_resolveDirective import should be present').toMatch(/\bimport \{[^}]*\bresolveDirective as _resolveDirective\b/)
       expect(transformed).toMatchInlineSnapshot(`
         "import { vRippleDirective as _directive_ripple_directive } from '<root>/directives/ripple-directive.ts';
         import _directive_focus_directive from '<root>/directives/v-focus-directive.ts';

@@ -53,12 +53,10 @@
   "dependencies": {
     "escape-string-regexp": "catalog:prod",
     "estree-walker": "catalog:prod",
-    "local-pkg": "catalog:prod",
+    "exsolve": "catalog:prod",
     "magic-string": "catalog:prod",
-    "mlly": "catalog:prod",
     "pathe": "catalog:prod",
     "picomatch": "catalog:prod",
-    "pkg-types": "catalog:prod",
     "scule": "catalog:prod",
     "strip-literal": "catalog:prod",
     "tinyglobby": "catalog:prod",

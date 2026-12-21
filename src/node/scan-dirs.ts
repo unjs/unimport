@@ -4,8 +4,7 @@ import type { FastExport } from './scan-exports-fast'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { resolve as mllyResolve } from 'mlly'
+import { resolveModulePath } from 'exsolve'
 import { basename, dirname, join, normalize, parse as parsePath, resolve } from 'pathe'
 import pm from 'picomatch'
 import { camelCase } from 'scule'
@@ -96,6 +95,8 @@ const RE_FILE_EXT = /\.\w+$/
 const RE_NAME_SEPARATOR = /[-_.]/
 const RE_DTS_EXT = /\.d\.[mc]?ts$/
 const RE_JSX_EXT = /\.[jt]sx$/
+const MODULE_RESOLVE_EXTENSIONS = ['.mjs', '.cjs', '.js', '.json']
+const MODULE_RESOLVE_SUFFIXES = ['', '/index']
 
 function resolveGlobsExclude(glob: string, cwd: string) {
   return `${glob.startsWith('!') ? '!' : ''}${resolve(cwd, glob.replace(RE_EXCLAMATION_PREFIX, ''))}`
@@ -681,12 +682,15 @@ async function resolveSubfileSpecifier(specifier: string, filepath: string, opti
   // 3. Module resolution, relative to the file being scanned so that bare
   //    specifiers re-exported by an alias target resolve from that target's
   //    location rather than from the current working directory.
-  try {
-    const resolved = normalize(fileURLToPath(await mllyResolve(specifier, { url: pathToFileURL(filepath) })))
-    if (isFile(resolved))
-      return resolved
-  }
-  catch {}
+  const resolved = resolveModulePath(specifier, {
+    from: filepath,
+    extensions: MODULE_RESOLVE_EXTENSIONS,
+    suffixes: MODULE_RESOLVE_SUFFIXES,
+    cache: false,
+    try: true,
+  })
+  if (resolved && isFile(resolved))
+    return normalize(resolved)
 
   return undefined
 }

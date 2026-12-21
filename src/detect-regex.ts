@@ -2,7 +2,6 @@ import type MagicString from 'magic-string'
 import type { ScannedStaticImport } from './scan-code'
 import type { DetectImportResult, Import, InjectImportsOptions, UnimportContext } from './types'
 
-import { findStaticImports, parseStaticImport } from 'mlly'
 import { stripCommentsAndStrings } from './regexp'
 import {
   buildImportMapFilter,
@@ -161,37 +160,6 @@ export async function detectImportsRegex(
   return finalizeDetectResult(code, original, map, ctx, isCJSContext, staticImports, matchedImports, firstOccurrence, options)
 }
 
-export function parseVirtualImportsRegex(
-  strippedCode: string,
-  importMap: Map<string, Import>,
-  virtualImports?: string[],
-) {
-  const imports: Import[] = []
-  const ranges: [number, number][] = []
-
-  if (virtualImports?.length) {
-    findStaticImports(strippedCode)
-      .filter(i => virtualImports!.includes(i.specifier))
-      .map(i => parseStaticImport(i))
-      .forEach((i) => {
-        ranges.push([i.start, i.end])
-        Object.entries(i.namedImports || {})
-          .forEach(([name, as]) => {
-            const original = importMap.get(name)
-            if (!original)
-              throw new Error(`[unimport] failed to find "${name}" imported from "${i.specifier}"`)
-
-            imports.push({
-              from: original.from,
-              name: original.name,
-              as,
-            })
-          })
-      })
-  }
-
-  return {
-    imports,
-    ranges,
-  }
+export function detectCJSContext(code: string): boolean {
+  return scanCode(code, EMPTY_MAP, EMPTY_FILTER, false).isCJSContext
 }

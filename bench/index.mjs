@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { createUnimport, scanDirExports } from 'unimport'
+import { createUnimport, resolvePreset, scanDirExports } from 'unimport'
 
 function createSyntheticImports(count = 500, directiveCount = 30) {
   const imports = []
@@ -360,6 +360,20 @@ async function main() {
       },
       { warmup: 5, samples: 15, inner: 3, unit: 'files/s', unitCount: vueDirectiveCorpus.length },
     ))
+  }
+
+  // W5: package preset export extraction (uncached)
+  for (const pkg of ['h3', 'vue']) {
+    const name = `W5: resolvePreset({ package: '${pkg}', cache: false })`
+    if (shouldRun(name)) {
+      results.push(await runBench(
+        name,
+        async () => {
+          await resolvePreset({ package: pkg, cache: false })
+        },
+        { warmup: 3, samples: 11, unit: 'runs/s', unitCount: 1 },
+      ))
+    }
   }
 
   process.stdout.write(`${formatTable(results)}\n`)

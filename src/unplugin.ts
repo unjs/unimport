@@ -5,16 +5,14 @@ import type { InternalMagicStringResult } from './scan-code'
 import type { UnimportOptions } from './types'
 
 import { promises as fs } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-import { importModule, resolveModule } from 'local-pkg'
-import { detectSyntax } from 'mlly'
 import { isAbsolute, join, resolve } from 'pathe'
 import picomatch from 'picomatch'
 import { createUnplugin } from 'unplugin'
 import { createFilter } from 'unplugin-utils'
 import { createUnimport } from './context'
+import { detectCJSContext } from './detect-regex'
 import { getNativeInject } from './native-inject'
-import { stripCommentsAndStrings } from './regexp'
+import { importModule, resolveModule } from './resolve'
 import { generatePrependBoundarySourceMap, TRANSFORM_META } from './scan-code'
 
 export interface UnimportPluginOptions extends UnimportOptions {
@@ -51,10 +49,10 @@ let injectPluginPromise: Promise<InjectPlugin | undefined> | undefined
 
 function loadInjectPlugin() {
   return injectPluginPromise ??= (async () => {
-    const resolved = resolveModule('rolldown/plugins', { paths: [import.meta.url] })
+    const resolved = resolveModule('rolldown/plugins', new URL('.', import.meta.url).href)
     if (!resolved)
       return
-    const { injectPlugin } = await importModule<{ injectPlugin?: InjectPlugin }>(pathToFileURL(resolved).href)
+    const { injectPlugin } = await importModule<{ injectPlugin?: InjectPlugin }>(resolved)
     return typeof injectPlugin === 'function' ? injectPlugin : undefined
   })().catch((err) => {
     injectPluginPromise = undefined
@@ -80,7 +78,7 @@ function toRolldownPatterns(patterns: FilterPattern): RegExp[] {
 
 // Rolldown's `injectPlugin` only parses these module types
 const NATIVE_MODULE_TYPES = new Set(['js', 'jsx', 'ts', 'tsx'])
-// Cheap pre-filter for mlly's CJS tokens before stripping comments and strings
+// Cheap pre-filter for the CJS tokens before scanning the whole module
 const RE_CJS_HINT = /\b(?:module\.exports\b|exports\.\w|require\b|global\.\w)/
 
 function needsJsTransform(code: string, id: string, moduleType: string | undefined, transformFilter: RegExp | undefined) {
@@ -91,11 +89,8 @@ function needsJsTransform(code: string, id: string, moduleType: string | undefin
   // `injectPlugin` skips `.cjs` files
   if (id.replace(/\?.*$/, '').endsWith('.cjs'))
     return true
-  // `injectPlugin` adds `import` where the JS transform adds `require`. Same check as the JS transform, which strips comments and strings first.
-  if (!RE_CJS_HINT.test(code))
-    return false
-  const syntax = detectSyntax(stripCommentsAndStrings(code))
-  return syntax.hasCJS && !syntax.hasESM
+  // `injectPlugin` adds `import` where the JS transform adds `require`
+  return RE_CJS_HINT.test(code) && detectCJSContext(code)
 }
 
 function toArray<T>(x: T | T[] | undefined | null): T[] {
