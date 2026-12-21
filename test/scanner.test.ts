@@ -430,6 +430,24 @@ describe('ts type assertions and generic type arguments', () => {
       .toBe(`import { ref } from 'vue';\n${code}`)
   })
 
+  it('keeps imports around comments and line breaks in comparisons and type arguments', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      `const y = a < ref /* c */ (1), b > (2)\n`,
+      `const y = a < ref\n(1) > (2)\n`,
+      // eslint-disable-next-line no-template-curly-in-string
+      'const c = d as Foo<`${ /* }`> */ string }`>\nconst state = ref(1)\n',
+      `const c = d as Map<{ m(): void }, ref>\nref()\n`,
+      `const y = a < foo<T, ref>(1) === true\nref()\n`,
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+    const typeOnly = `const y = a < (foo<ref>(1)) === true\n`
+    expect((await injectImports(typeOnly, 'file.ts')).code).toBe(typeOnly)
+  })
+
   it('preserves multi-declarator parsing after as const and comparisons', async () => {
     const { injectImports } = createVueUnimport()
     const code1 = `const a = 'x' as const, ref = 2\nconsole.log(a, ref)`

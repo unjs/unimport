@@ -956,6 +956,10 @@ function skipTemplatePlaceholder(code: string, i: number, len: number): number {
       i = skipTemplateLiteral(code, i + 1, len)
       continue
     }
+    if (c === 47 && (code.charCodeAt(i + 1) === 47 || code.charCodeAt(i + 1) === 42)) {
+      i = skipWsAndComments(code, i, len)
+      continue
+    }
     if (c === 123) {
       depth++
     }
@@ -980,19 +984,21 @@ function trySkipTypeArguments(code: string, start: number, len: number, cache: T
   if (start > cache.failStart && start < cache.failEnd)
     return -1
   const scan = scanTypeArguments(code, start, len)
-  if (scan.result === -1) {
+  // Only reuse the failure when the range contains no `>`, so no `<` inside it can close.
+  if (scan.result === -1 && !scan.sawClose) {
     cache.failStart = start
     cache.failEnd = scan.end
   }
   return scan.result
 }
 
-function scanTypeArguments(code: string, start: number, len: number): { result: number, end: number } {
+function scanTypeArguments(code: string, start: number, len: number): { result: number, end: number, sawClose: boolean } {
   let i = start + 1
   let angle = 1
   let paren = 0
   let brace = 0
   let bracket = 0
+  let sawClose = false
 
   while (i < len && angle > 0) {
     const c = code.charCodeAt(i)
@@ -1011,7 +1017,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 41) {
       if (paren === 0) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       paren--
       i++
@@ -1022,7 +1028,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 93) {
       if (bracket === 0) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       bracket--
       i++
@@ -1033,7 +1039,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 125) {
       if (brace === 0) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       brace--
       i++
@@ -1043,6 +1049,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
       i++
     }
     else if (c === 62) {
+      sawClose = true
       angle--
       i++
     }
@@ -1051,7 +1058,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
         i += 2
       }
       else if (paren === 0 && brace === 0 && bracket === 0) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       else {
         i++
@@ -1059,27 +1066,26 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (isIdentStart(c) && !isIdentPart(code.charCodeAt(i - 1))) {
       const end = scanIdentEnd(code, i, len)
-      let k = end
-      while (k < len && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) {
-        k++
-      }
+      const k = skipWsAndComments(code, end, len)
       // A call such as `ref(0)` is a value expression, so this `<` is a comparison.
       // `import(` and `new (` can appear in type positions.
       if (
         code.charCodeAt(k) === 40
         && !matchWord(code, i, end, 'import')
         && !matchWord(code, i, end, 'new')
+        // Inside an object type, `m()` is a method signature.
+        && brace === 0
       ) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       i = end
     }
     else if (paren === 0 && brace === 0 && bracket === 0) {
       if (c === 59) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124)) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
       i++
     }
@@ -1089,7 +1095,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
   }
 
   if (angle !== 0 || paren !== 0 || brace !== 0 || bracket !== 0) {
-    return { result: -1, end: i }
+    return { result: -1, end: i, sawClose }
   }
 
   // Disambiguate comparisons like `a < b > c` or `a < b > 0` on the same line
@@ -1124,7 +1130,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
   if (!sawNewline && j < len) {
     const nc = code.charCodeAt(j)
     if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57)) {
-      return { result: -1, end: i }
+      return { result: -1, end: i, sawClose }
     }
     if (isIdentStart(nc)) {
       const nEnd = scanIdentEnd(code, j, len)
@@ -1135,12 +1141,12 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
         && !matchWord(code, j, nEnd, 'instanceof')
         && !matchWord(code, j, nEnd, 'extends')
       ) {
-        return { result: -1, end: i }
+        return { result: -1, end: i, sawClose }
       }
     }
   }
 
-  return { result: i, end: i }
+  return { result: i, end: i, sawClose }
 }
 
 function skipBalancedExpr(code: string, start: number, end: number, stopChar1: number, stopChar2: number): number {
