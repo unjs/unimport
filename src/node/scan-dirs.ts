@@ -196,6 +196,8 @@ function extractStaticBase(pattern: string): ParsedGlobPattern {
   const staticSegments: string[] = []
   const len = trimmed.length
   let segStart = 0
+  let remainder = ''
+  let isDynamic = false
 
   while (segStart <= len) {
     const slashIdx = trimmed.indexOf('/', segStart)
@@ -218,14 +220,9 @@ function extractStaticBase(pattern: string): ParsedGlobPattern {
     }
 
     if (dynamic) {
-      let base = ''
-      if (staticSegments.length === 1 && staticSegments[0] === '')
-        base = '/'
-      else if (staticSegments.length === 1 && RE_WIN_DRIVE.test(staticSegments[0]))
-        base = `${staticSegments[0]}/`
-      else if (staticSegments.length > 0)
-        base = staticSegments.join('/')
-      return { base, remainder: trimmed.slice(segStart), isDynamic: true }
+      remainder = trimmed.slice(segStart)
+      isDynamic = true
+      break
     }
 
     staticSegments.push(unescaped)
@@ -239,10 +236,10 @@ function extractStaticBase(pattern: string): ParsedGlobPattern {
     base = '/'
   else if (staticSegments.length === 1 && RE_WIN_DRIVE.test(staticSegments[0]))
     base = `${staticSegments[0]}/`
-  else
+  else if (staticSegments.length > 0)
     base = staticSegments.join('/')
 
-  return { base, remainder: '', isDynamic: false }
+  return { base, remainder, isDynamic }
 }
 
 function escapeLeadingBang(pattern: string): string {

@@ -551,30 +551,26 @@ function visitNode(state: WalkState, node: any) {
       if (node.finalizer)
         visitNode(state, node.finalizer)
       return
-    case 'CatchClause':
+    case 'CatchClause': {
       statePushScope(state, node)
+      let simpleParam = true
       if (node.param) {
         if (node.param.type === 'Identifier') {
           stateDeclare(state, node.param.name)
-          if (state.scopes === null && node.body.type === 'BlockStatement') {
-            visitList(state, node.body.body)
-            statePopScope(state)
-            return
-          }
         }
         else {
+          simpleParam = false
           declarePattern(node.param, state)
           visitNode(state, node.param)
         }
       }
-      else if (state.scopes === null && node.body.type === 'BlockStatement') {
+      if (simpleParam && state.scopes === null && node.body.type === 'BlockStatement')
         visitList(state, node.body.body)
-        statePopScope(state)
-        return
-      }
-      visitNode(state, node.body)
+      else
+        visitNode(state, node.body)
       statePopScope(state)
       return
+    }
     case 'LabeledStatement':
     case 'TSModuleDeclaration':
       if (node.body)
