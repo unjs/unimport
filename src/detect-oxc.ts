@@ -8,6 +8,7 @@ import { createEstreeDetector } from './detect-estree'
 
 interface OxcParseOptions {
   sourceType?: 'module' | 'script'
+  rawTransfer?: boolean
   experimentalRawTransfer?: boolean
 }
 
@@ -66,7 +67,9 @@ async function loadDetector(): Promise<Detector> {
   }
 
   const defaultOptions: OxcParseOptions = { sourceType: 'module' }
-  const rawTransferOptions: OxcParseOptions = { sourceType: 'module', experimentalRawTransfer: true }
+  const rawTransferOptions: OxcParseOptions = useRawTransfer && readsRawTransferOption(parseSync)
+    ? { sourceType: 'module', rawTransfer: true }
+    : { sourceType: 'module', experimentalRawTransfer: true }
 
   return createEstreeDetector((code, id) => {
     let filename = ''
@@ -91,6 +94,18 @@ async function loadDetector(): Promise<Detector> {
 
     return parseSync(filename, code, defaultOptions).program as Program
   })
+}
+
+// oxc-parser < 0.163 ignores `rawTransfer`, and >= 0.163 warns on `experimentalRawTransfer`.
+function readsRawTransferOption(parseSync: ParseSync): boolean {
+  let read = false
+  parseSync('', '', {
+    get rawTransfer() {
+      read = true
+      return false
+    },
+  })
+  return read
 }
 
 export function detectImportsOxcSync(
