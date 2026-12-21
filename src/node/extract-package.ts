@@ -75,8 +75,11 @@ async function readPackageVersion(entry: string): Promise<string | undefined> {
   let dir = dirname(entry)
   while (true) {
     const packageJsonPath = join(dir, 'package.json')
-    if (existsSync(packageJsonPath))
-      return JSON.parse(await fsp.readFile(packageJsonPath, 'utf-8')).version
+    if (existsSync(packageJsonPath)) {
+      const pkg = JSON.parse(await fsp.readFile(packageJsonPath, 'utf-8'))
+      if (pkg.version || pkg.name)
+        return pkg.version
+    }
     const parent = dirname(dir)
     if (parent === dir || basename(parent) === 'node_modules')
       return undefined

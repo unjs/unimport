@@ -148,16 +148,18 @@ export function function4(g: F, h: F) {
     const pkgDir = join(root, 'node_modules', name)
     const cacheDir = join(cacheRoot, `${name}@1.2.3`)
     try {
-      await mkdir(join(pkgDir, 'dist'), { recursive: true })
-      await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name, version: '1.2.3', main: './dist/index.mjs' }))
-      await writeFile(join(pkgDir, 'dist/index.mjs'), 'export const first = 1\n')
+      await mkdir(join(pkgDir, 'dist/esm'), { recursive: true })
+      await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name, version: '1.2.3', main: './dist/esm/index.mjs' }))
+      // Subdirectory marker package.json without version/name (common in dual ESM/CJS packages)
+      await writeFile(join(pkgDir, 'dist/esm/package.json'), JSON.stringify({ type: 'module' }))
+      await writeFile(join(pkgDir, 'dist/esm/index.mjs'), 'export const first = 1\n')
 
       vi.resetModules()
       const { resolvePreset } = await import('../src/preset')
       expect(await resolvePreset({ package: name, url: root })).toEqual([{ from: name, name: 'first' }])
       expect(existsSync(join(cacheDir, 'exports.json'))).toBe(true)
 
-      await writeFile(join(pkgDir, 'dist/index.mjs'), 'export const second = 1\n')
+      await writeFile(join(pkgDir, 'dist/esm/index.mjs'), 'export const second = 1\n')
       expect(await resolvePreset({ package: name, url: root })).toEqual([{ from: name, name: 'first' }])
       expect(await resolvePreset({ package: name, url: root, cache: false })).toEqual([{ from: name, name: 'second' }])
     }
