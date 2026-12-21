@@ -924,7 +924,70 @@ function skipGenericParams(code: string, start: number, len: number): number {
   return depth === 0 ? i : start
 }
 
-function trySkipTypeArguments(code: string, start: number, len: number): number {
+// Skip a template literal body (starting after the opening backtick), including nested
+// templates inside ${...} placeholders. Returns the index after the closing backtick.
+function skipTemplateLiteral(code: string, i: number, len: number): number {
+  while (i < len) {
+    const c = code.charCodeAt(i)
+    if (c === 96)
+      return i + 1
+    if (c === 92) {
+      i += 2
+      continue
+    }
+    if (c === 36 && code.charCodeAt(i + 1) === 123) {
+      i = skipTemplatePlaceholder(code, i + 2, len)
+      continue
+    }
+    i++
+  }
+  return len
+}
+
+function skipTemplatePlaceholder(code: string, i: number, len: number): number {
+  let depth = 1
+  while (i < len) {
+    const c = code.charCodeAt(i)
+    if (c === 39 || c === 34) {
+      i = skipString(code, i, len, c)
+      continue
+    }
+    if (c === 96) {
+      i = skipTemplateLiteral(code, i + 1, len)
+      continue
+    }
+    if (c === 123) {
+      depth++
+    }
+    else if (c === 125) {
+      depth--
+      if (depth === 0)
+        return i + 1
+    }
+    i++
+  }
+  return len
+}
+
+interface TypeArgumentScanCache {
+  // Start of a `<` already proven not to begin type arguments, and the index up to
+  // which that proof holds. Later `<` inside the range fail for the same reason.
+  failStart: number
+  failEnd: number
+}
+
+function trySkipTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
+  if (start > cache.failStart && start < cache.failEnd)
+    return -1
+  const scan = scanTypeArguments(code, start, len)
+  if (scan.result === -1) {
+    cache.failStart = start
+    cache.failEnd = scan.end
+  }
+  return scan.result
+}
+
+function scanTypeArguments(code: string, start: number, len: number): { result: number, end: number } {
   let i = start + 1
   let angle = 1
   let paren = 0
@@ -937,19 +1000,7 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
       i = skipString(code, i, len, c)
     }
     else if (c === 96) {
-      i++
-      while (i < len) {
-        const tc = code.charCodeAt(i)
-        if (tc === 96) {
-          i++
-          break
-        }
-        if (tc === 92) {
-          i += 2
-          continue
-        }
-        i++
-      }
+      i = skipTemplateLiteral(code, i + 1, len)
     }
     else if (c === 47 && (code.charCodeAt(i + 1) === 47 || code.charCodeAt(i + 1) === 42)) {
       i = skipWsAndComments(code, i, len)
@@ -959,8 +1010,9 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
       i++
     }
     else if (c === 41) {
-      if (paren === 0)
-        return -1
+      if (paren === 0) {
+        return { result: -1, end: i }
+      }
       paren--
       i++
     }
@@ -969,8 +1021,9 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
       i++
     }
     else if (c === 93) {
-      if (bracket === 0)
-        return -1
+      if (bracket === 0) {
+        return { result: -1, end: i }
+      }
       bracket--
       i++
     }
@@ -979,8 +1032,9 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
       i++
     }
     else if (c === 125) {
-      if (brace === 0)
-        return -1
+      if (brace === 0) {
+        return { result: -1, end: i }
+      }
       brace--
       i++
     }
@@ -997,17 +1051,36 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
         i += 2
       }
       else if (paren === 0 && brace === 0 && bracket === 0) {
-        return -1
+        return { result: -1, end: i }
       }
       else {
         i++
       }
     }
+    else if (isIdentStart(c) && !isIdentPart(code.charCodeAt(i - 1))) {
+      const end = scanIdentEnd(code, i, len)
+      let k = end
+      while (k < len && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) {
+        k++
+      }
+      // A call such as `ref(0)` is a value expression, so this `<` is a comparison.
+      // `import(` and `new (` can appear in type positions.
+      if (
+        code.charCodeAt(k) === 40
+        && !matchWord(code, i, end, 'import')
+        && !matchWord(code, i, end, 'new')
+      ) {
+        return { result: -1, end: i }
+      }
+      i = end
+    }
     else if (paren === 0 && brace === 0 && bracket === 0) {
-      if (c === 59)
-        return -1
-      if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124))
-        return -1
+      if (c === 59) {
+        return { result: -1, end: i }
+      }
+      if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124)) {
+        return { result: -1, end: i }
+      }
       i++
     }
     else {
@@ -1015,8 +1088,9 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
     }
   }
 
-  if (angle !== 0 || paren !== 0 || brace !== 0 || bracket !== 0)
-    return -1
+  if (angle !== 0 || paren !== 0 || brace !== 0 || bracket !== 0) {
+    return { result: -1, end: i }
+  }
 
   // Disambiguate comparisons like `a < b > c` or `a < b > 0` on the same line
   let j = i
@@ -1049,8 +1123,9 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
 
   if (!sawNewline && j < len) {
     const nc = code.charCodeAt(j)
-    if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57))
-      return -1
+    if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57)) {
+      return { result: -1, end: i }
+    }
     if (isIdentStart(nc)) {
       const nEnd = scanIdentEnd(code, j, len)
       if (
@@ -1060,12 +1135,12 @@ function trySkipTypeArguments(code: string, start: number, len: number): number 
         && !matchWord(code, j, nEnd, 'instanceof')
         && !matchWord(code, j, nEnd, 'extends')
       ) {
-        return -1
+        return { result: -1, end: i }
       }
     }
   }
 
-  return i
+  return { result: i, end: i }
 }
 
 function skipBalancedExpr(code: string, start: number, end: number, stopChar1: number, stopChar2: number): number {
@@ -1588,6 +1663,7 @@ export function scanCode(
   let hasCJS = false
 
   let prevKind = K_START
+  const typeArgCache: TypeArgumentScanCache = { failStart: -1, failEnd: -1 }
   let prevEnd = rangeStart
   let hadNewline = false
   let lastIdentWasMemberOrExtends = false
@@ -2815,7 +2891,7 @@ export function scanCode(
 
       case 60: { // `<`
         if (prevKind === K_IDENT) {
-          const afterTypeArgs = trySkipTypeArguments(code, i, len)
+          const afterTypeArgs = trySkipTypeArguments(code, i, len, typeArgCache)
           if (afterTypeArgs !== -1) {
             i = afterTypeArgs
             prevKind = K_IDENT

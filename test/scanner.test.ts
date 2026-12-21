@@ -410,6 +410,26 @@ describe('ts type assertions and generic type arguments', () => {
     }
   })
 
+  it('keeps identifiers inside comparisons that look like type arguments', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      `const ok = test(a < ref(0).value, b > (0))\n`,
+      `const ok = test(a < b(1).x, c > ref(0))\n`,
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('injects imports after template literal type arguments with nested templates', async () => {
+    const { injectImports } = createVueUnimport()
+    // eslint-disable-next-line no-template-curly-in-string
+    const code = 'const c = d as Foo<`${`>`}x`>\nconst state = ref(1)\n'
+    expect((await injectImports(code, 'file.ts')).code)
+      .toBe(`import { ref } from 'vue';\n${code}`)
+  })
+
   it('preserves multi-declarator parsing after as const and comparisons', async () => {
     const { injectImports } = createVueUnimport()
     const code1 = `const a = 'x' as const, ref = 2\nconsole.log(a, ref)`
