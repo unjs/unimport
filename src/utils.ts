@@ -36,92 +36,79 @@ function stringifyWith(withValues: Record<string, string>) {
   return `{ ${withDefs} }`
 }
 
+function stringifySingleImport(i: Import, isCJS: boolean): string {
+  const name = i.from
+  if (!i.name || i.as === '') {
+    if (isCJS)
+      return `require('${name}');`
+    return i.with ? `import '${name}' with ${stringifyWith(i.with)};` : `import '${name}';`
+  }
+  if (i.name === 'default' || i.name === '=') {
+    if (isCJS) {
+      return i.name === '='
+        ? `const ${i.as} = require('${name}');`
+        : `const { default: ${i.as} } = require('${name}');`
+    }
+    return i.with ? `import ${i.as} from '${name}' with ${stringifyWith(i.with)};` : `import ${i.as} from '${name}';`
+  }
+  if (i.name === '*') {
+    if (isCJS)
+      return `const ${i.as} = require('${name}');`
+    return i.with ? `import * as ${i.as} from '${name}' with ${stringifyWith(i.with)};` : `import * as ${i.as} from '${name}';`
+  }
+  if (!isCJS && i.with)
+    return `import { ${stringifyImportAlias(i)} } from '${name}' with ${stringifyWith(i.with)};`
+  return isCJS
+    ? `const { ${stringifyImportAlias(i, true)} } = require('${name}');`
+    : `import { ${stringifyImportAlias(i)} } from '${name}';`
+}
+
 export function stringifyImports(imports: Import[], isCJS = false) {
-  const map = toImportModuleMap(imports)
-  return Object.entries(map)
-    .flatMap(([name, importSet]) => {
-      const entries = []
-      const imports = Array.from(importSet)
-        .filter((i) => {
-          // handle special imports
-          if (!i.name || i.as === '') {
-            let importStr
-            if (isCJS) {
-              importStr = `require('${name}');`
-            }
-            else {
-              importStr = `import '${name}'`
+  const len = imports.length
+  if (len === 0)
+    return ''
+  if (len === 1) {
+    const first = imports[0]
+    return first.type ? '' : stringifySingleImport(first, isCJS)
+  }
 
-              if (i.with)
-                importStr += ` with ${stringifyWith(i.with)}`
+  const byModule = new Map<string, Import[]>()
+  for (let idx = 0; idx < len; idx++) {
+    const imp = imports[idx]
+    if (imp.type)
+      continue
+    let list = byModule.get(imp.from)
+    if (!list) {
+      list = [imp]
+      byModule.set(imp.from, list)
+    }
+    else if (!list.includes(imp)) {
+      list.push(imp)
+    }
+  }
 
-              importStr += ';'
-            }
-
-            entries.push(importStr)
-
-            return false
-          }
-          else if (i.name === 'default' || i.name === '=') {
-            let importStr
-            if (isCJS) {
-              importStr = i.name === '='
-                ? `const ${i.as} = require('${name}');`
-                : `const { default: ${i.as} } = require('${name}');`
-            }
-            else {
-              importStr = `import ${i.as} from '${name}'`
-
-              if (i.with)
-                importStr += ` with ${stringifyWith(i.with)}`
-
-              importStr += ';'
-            }
-
-            entries.push(importStr)
-
-            return false
-          }
-          else if (i.name === '*') {
-            let importStr
-            if (isCJS) {
-              importStr = `const ${i.as} = require('${name}');`
-            }
-            else {
-              importStr = `import * as ${i.as} from '${name}'`
-
-              if (i.with)
-                importStr += ` with ${stringifyWith(i.with)}`
-
-              importStr += ';'
-            }
-
-            entries.push(importStr)
-
-            return false
-          }
-          else if (!isCJS && i.with) {
-            entries.push(`import { ${stringifyImportAlias(i)} } from '${name}' with ${stringifyWith(i.with)};`)
-
-            return false
-          }
-
-          return true
-        })
-
-      if (imports.length) {
-        const importsAs = imports.map(i => stringifyImportAlias(i, isCJS))
-
-        entries.push(
-          isCJS
-            ? `const { ${importsAs.join(', ')} } = require('${name}');`
-            : `import { ${importsAs.join(', ')} } from '${name}';`,
-        )
+  let out = ''
+  for (const [name, list] of byModule) {
+    let named = ''
+    for (let idx = 0; idx < list.length; idx++) {
+      const i = list[idx]
+      if (!i.name || i.as === '' || i.name === 'default' || i.name === '=' || i.name === '*' || (!isCJS && i.with)) {
+        const line = stringifySingleImport(i, isCJS)
+        out = out ? `${out}\n${line}` : line
       }
-
-      return entries
-    })
-    .join('\n')
+      else {
+        const alias = stringifyImportAlias(i, isCJS)
+        named = named ? `${named}, ${alias}` : alias
+      }
+    }
+    if (named) {
+      const line = isCJS
+        ? `const { ${named} } = require('${name}');`
+        : `import { ${named} } from '${name}';`
+      out = out ? `${out}\n${line}` : line
+    }
+  }
+  return out
 }
 
 function encodeImportName(name: string) {

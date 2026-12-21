@@ -7,6 +7,7 @@ import {
   sortImportsByAsColon,
   sortTieLines,
 } from '../dts'
+import { SHOULD_TRANSFORM } from '../scan-code'
 import { stringifyImports } from '../utils'
 
 const RE_CONTEXT = /\b_ctx\.([$\w]+)\b/g
@@ -17,8 +18,11 @@ const sortedDtsImportsCache = new WeakMap<Import[], Import[] | null>()
 export const VUE_TEMPLATE_NAME = 'unimport:vue-template'
 
 export function vueTemplateAddon(): Addon {
-  const self: Addon = {
+  const self: Addon & { [SHOULD_TRANSFORM]?: (code: string) => boolean } = {
     name: VUE_TEMPLATE_NAME,
+    [SHOULD_TRANSFORM](code: string) {
+      return code.includes('_ctx.') && !code.includes(UNREF_KEY)
+    },
     async transform(s, id) {
       if (!s.original.includes('_ctx.') || s.original.includes(UNREF_KEY))
         return s

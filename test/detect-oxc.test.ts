@@ -269,8 +269,8 @@ describe('detect-oxc', () => {
       if (rawTransferSupported()) {
         const rawAst = parseWithOxc(sample.id, sample.code, {
           sourceType: 'module',
-          experimentalRawTransfer: true,
-        } as any).program as Program
+          rawTransfer: true,
+        }).program as Program
         const rawScopes = traveseScopes(rawAst)
 
         expect([...rawScopes.unmatched].sort()).toEqual([...jsonScopes.unmatched].sort())
@@ -379,6 +379,88 @@ describe('detect-oxc', () => {
     expect(leftTypes).toEqual(['CallExpression', 'CallExpression'])
     expect([...unmatched].sort()).toEqual(['console', 'ref'])
   })
+
+  it('skips detection for member access while still importing spread identifiers', async () => {
+    const memberCode = 'export const x: number = obj.ref + _ctx.defineEventHandler'
+    const acornCtx = createUnimport({
+      parser: 'acorn',
+      imports: [
+        { name: 'defineEventHandler', from: 'h3' },
+        { name: 'ref', from: 'vue' },
+      ],
+    })
+    const acornMember = await acornCtx.injectImports(memberCode, '/x/member.ts')
+    expect(acornMember.imports).toEqual([])
+    expect(acornMember.code).toBe(memberCode)
+
+    const memberOnly = await ctx.injectImports(memberCode, '/x/member.ts')
+    expect(memberOnly.imports).toEqual([])
+    expect(memberOnly.code).toBe(memberCode)
+
+    const spread = await ctx.injectImports('export const arr = [...ref]', '/x/spread.ts')
+    expect(spread.imports.map(i => i.name)).toEqual(['ref'])
+  })
+
+  it.each(['acorn', 'oxc'] as const)('preserves explicit virtual imports when matchImports filters auto imports (%s)', async (parser) => {
+    const virtualCtx = createUnimport({
+      parser,
+      imports: [{ name: 'ref', from: 'vue' }],
+      virtualImports: ['#imports'],
+      addons: [{ matchImports: () => [] }],
+    })
+    const result = await virtualCtx.injectImports(
+      'import { ref as localRef } from \'#imports\';\nexport const value = localRef(0)',
+      '/x/explicit-virtual.ts',
+    )
+    expect(result.imports.map(i => ({ name: i.name, as: i.as, from: i.from })))
+      .toEqual([{ name: 'ref', as: 'localRef', from: 'vue' }])
+    expect(result.code).toBe('import { ref as localRef } from \'vue\';\n\nexport const value = localRef(0)')
+  })
+
+  it('keeps default parameter evaluation separate from function body bindings', async () => {
+    const defaultShadowCtx = createUnimport({
+      parser: 'oxc',
+      imports: [{ name: 'ref', from: 'vue' }],
+    })
+
+    const code = `export function f(x = ref(0)) { const ref = 1; return x + ref }`
+    const res = await defaultShadowCtx.injectImports(code, '/x/param-body.ts')
+    expect(res.imports.map(i => i.name)).toEqual(['ref'])
+  })
+
+  it('works with vueTemplate and vueDirectives addons across plain TS and Vue SFCs', async () => {
+    const vueCtx = createUnimport({
+      parser: 'oxc',
+      imports: [
+        { name: 'ref', from: 'vue' },
+        { name: 'computed', from: 'vue' },
+      ],
+      addons: {
+        vueTemplate: true,
+        vueDirectives: true,
+      },
+      virtualImports: ['#imports'],
+    })
+
+    const plainTs = await vueCtx.injectImports('export const n: number = 1', '/x/plain.ts')
+    expect(plainTs.imports).toEqual([])
+    expect(plainTs.code).toBe('export const n: number = 1')
+
+    const nonMatchingCtx = await vueCtx.injectImports(
+      'export function render(_ctx) { const c = ref(0); return _ctx.localProp + c.value }',
+      '/x/comp.vue',
+    )
+    expect(nonMatchingCtx.imports.map(i => i.name)).toEqual(['ref'])
+    expect(nonMatchingCtx.code).toContain(`import { ref } from 'vue';`)
+
+    const matchingCtx = await vueCtx.injectImports(
+      'export function render(_ctx) { const c = ref(0); return _ctx.computed + c.value }',
+      '/x/comp2.vue',
+    )
+    expect(matchingCtx.imports.map(i => i.name)).toEqual(['ref'])
+    expect(matchingCtx.code).toContain('__unimport_computed')
+    expect(matchingCtx.code).toContain(`import { ref } from 'vue';`)
+  })
 })
 
 describe('detect-oxc loader and fallbacks', () => {
@@ -405,16 +487,30 @@ describe('detect-oxc loader and fallbacks', () => {
     }).getInternalContext()
   }
 
-  it('prefers oxc-parser with experimentalRawTransfer when supported', async () => {
-    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+  const rawTransferOptionNames = ['rawTransfer', 'experimentalRawTransfer'] as const
+
+  function createRawTransferParseSync(
+    optionName: typeof rawTransferOptionNames[number],
+    parseCalls: Array<Record<string, unknown>>,
+    onRawTransfer?: () => void,
+  ) {
+    return (filename: string, code: string, options?: any) => {
+      const rawTransfer = options?.[optionName] === true
+      if (filename)
+        parseCalls.push({ ...options })
+      if (rawTransfer)
+        onRawTransfer?.()
+      return parseWithOxc(filename, code, { sourceType: 'module' })
+    }
+  }
+
+  it.each(rawTransferOptionNames)('prefers oxc-parser with `%s` when it is the supported option', async (optionName) => {
+    const parseCalls: Array<Record<string, unknown>> = []
     mockResolve(['oxc-parser', 'rolldown/utils'], async (path) => {
       if (path === '/node_modules/oxc-parser') {
         return {
           rawTransferSupported: () => true,
-          parseSync: (filename: string, code: string, options?: any) => {
-            parseCalls.push(options)
-            return parseWithOxc(filename, code, { sourceType: 'module' })
-          },
+          parseSync: createRawTransferParseSync(optionName, parseCalls),
         }
       }
       throw new Error(`unexpected import: ${path}`)
@@ -423,7 +519,24 @@ describe('detect-oxc loader and fallbacks', () => {
     const { detectImportsOxc } = await import('../src/detect-oxc')
     const result = await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/a.ts?v=1')
     expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
-    expect(parseCalls).toEqual([{ sourceType: 'module', experimentalRawTransfer: true }])
+    expect(parseCalls).toStrictEqual([{ sourceType: 'module', [optionName]: true }])
+  })
+
+  it.runIf(rawTransferSupported())('passes `rawTransfer` to the installed oxc-parser', async () => {
+    const parseCalls: Array<Record<string, unknown>> = []
+    mockResolve(['oxc-parser'], async () => ({
+      rawTransferSupported,
+      parseSync: (filename: string, code: string, options?: any) => {
+        if (filename)
+          parseCalls.push({ ...options })
+        return parseWithOxc(filename, code, options)
+      },
+    }))
+
+    const { detectImportsOxc } = await import('../src/detect-oxc')
+    const result = await detectImportsOxc('const x = ref(1)', createOxcContext(), undefined, '/x/installed.ts')
+    expect(result.matchedImports.map(i => i.name)).toEqual(['ref'])
+    expect(parseCalls).toStrictEqual([{ sourceType: 'module', rawTransfer: true }])
   })
 
   it('resolves packages from the directory of the detector module', async () => {
@@ -448,7 +561,7 @@ describe('detect-oxc loader and fallbacks', () => {
     }
   })
 
-  it('skips experimentalRawTransfer when rawTransferSupported is absent or false', async () => {
+  it('skips raw transfer when rawTransferSupported is absent or false', async () => {
     const parseCalls: Array<Record<string, unknown> | null | undefined> = []
     mockResolve(['oxc-parser'], async () => ({
       parseSync: (filename: string, code: string, options?: any) => {
@@ -463,16 +576,13 @@ describe('detect-oxc loader and fallbacks', () => {
     expect(parseCalls).toEqual([{ sourceType: 'module' }])
   })
 
-  it('falls back to standard parseSync and disables raw transfer on RangeError', async () => {
-    const parseCalls: Array<Record<string, unknown> | null | undefined> = []
+  it.each(rawTransferOptionNames)('falls back to standard parseSync and disables `%s` on RangeError', async (optionName) => {
+    const parseCalls: Array<Record<string, unknown>> = []
     mockResolve(['oxc-parser'], async () => ({
       rawTransferSupported: () => true,
-      parseSync: (filename: string, code: string, options?: any) => {
-        parseCalls.push(options)
-        if (options?.experimentalRawTransfer)
-          throw new RangeError('Array buffer allocation failed')
-        return parseWithOxc(filename, code, { sourceType: 'module' })
-      },
+      parseSync: createRawTransferParseSync(optionName, parseCalls, () => {
+        throw new RangeError('Array buffer allocation failed')
+      }),
     }))
 
     const { detectImportsOxc } = await import('../src/detect-oxc')
@@ -481,8 +591,8 @@ describe('detect-oxc loader and fallbacks', () => {
     const second = await detectImportsOxc('const y = ref(2)', ctx, undefined, '/x/win2.ts')
     expect(first.matchedImports.map(i => i.name)).toEqual(['ref'])
     expect(second.matchedImports.map(i => i.name)).toEqual(['ref'])
-    expect(parseCalls).toEqual([
-      { sourceType: 'module', experimentalRawTransfer: true },
+    expect(parseCalls).toStrictEqual([
+      { sourceType: 'module', [optionName]: true },
       { sourceType: 'module' },
       { sourceType: 'module' },
     ])
