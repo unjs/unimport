@@ -1,6 +1,7 @@
 import type { Program } from 'estree'
 import type MagicString from 'magic-string'
-import type { InjectImportsOptions, UnimportContext } from './types'
+import type { InternalDetectImportResult } from './detect-regex'
+import type { Import, InjectImportsOptions, UnimportContext } from './types'
 import { pathToFileURL } from 'node:url'
 import { importModule, isPackageExists, resolveModule } from 'local-pkg'
 import { createEstreeDetector } from './detect-estree'
@@ -105,6 +106,16 @@ function readsRawTransferOption(parseSync: ParseSync): boolean {
     },
   })
   return read
+}
+
+export function detectImportsOxcSync(
+  code: string | MagicString,
+  ctx: UnimportContext,
+  map: Map<string, Import>,
+  options?: InjectImportsOptions,
+  id?: string,
+): InternalDetectImportResult | undefined {
+  return detector?.sync(code, ctx, map, options, id)
 }
 
 export function detectImportsOxc(

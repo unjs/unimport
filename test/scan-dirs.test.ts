@@ -1,10 +1,10 @@
 import { unlinkSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import process from 'node:process'
 import { join, relative } from 'pathe'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createUnimport, dedupeDtsExports, normalizeScanDirs, scanDirExports, stringifyImports } from '../src'
+import { createUnimport, dedupeDtsExports, normalizeScanDirs, scanDirExports, scanFilesFromDir, stringifyImports } from '../src'
 import { scanExports } from '../src/node/scan-dirs'
 
 describe('scan-dirs', () => {
@@ -1072,6 +1072,168 @@ describe('scan-dirs', () => {
         process.off('unhandledRejection', onUnhandled)
         await rm(dir, { recursive: true, force: true })
       }
+    })
+  })
+
+  describe('directory resolution, missing dirs, overlaps, and negations', () => {
+    let root: string
+
+    beforeAll(async () => {
+      root = await mkdtemp(join(tmpdir(), 'unimport-dir-opt-'))
+      await mkdir(join(root, 'composables/sub'), { recursive: true })
+      await mkdir(join(root, 'composables/excluded/deep'), { recursive: true })
+      await mkdir(join(root, 'utils'), { recursive: true })
+      await writeFile(join(root, 'composables/a.ts'), 'export const compA = 1\n')
+      await writeFile(join(root, 'composables/a.ignore.ts'), 'export const ignoredRoot = 1\n')
+      await writeFile(join(root, 'composables/sub/b.ts'), 'export const compB = 2\n')
+      await writeFile(join(root, 'composables/sub/b.ignore.ts'), 'export const ignoredSub = 2\n')
+      await writeFile(join(root, 'composables/excluded/c.ts'), 'export const excludedC = 3\n')
+      await writeFile(join(root, 'composables/excluded/deep/d.ts'), 'export const excludedD = 4\n')
+      await writeFile(join(root, 'utils/u.ts'), 'export const utilU = 5\n')
+      await symlink(join(root, 'utils'), join(root, 'utils-link'))
+    })
+
+    afterAll(async () => {
+      await rm(root, { recursive: true, force: true })
+    })
+
+    it('skips missing bases and scans existing absolute bases from their own cwd', async () => {
+      vi.resetModules()
+      const actualTinyglobby = await vi.importActual<typeof import('tinyglobby')>('tinyglobby')
+      const cwds: Array<string | URL | undefined> = []
+      const globSpy = vi.fn((patterns: any, opts?: any) => {
+        cwds.push(opts?.cwd)
+        return actualTinyglobby.glob(patterns, opts)
+      })
+      vi.doMock('tinyglobby', () => ({
+        ...actualTinyglobby,
+        glob: globSpy,
+      }))
+      try {
+        const { scanDirExports: mockedScanDirExports } = await import('../src/node/scan-dirs')
+
+        expect(await mockedScanDirExports([
+          join(root, 'missing-composables'),
+          join(root, 'missing-utils'),
+          join(root, 'missing/nested/dir'),
+        ])).toEqual([])
+        expect(globSpy).not.toHaveBeenCalled()
+
+        const exports = await mockedScanDirExports([
+          join(root, 'missing-a'),
+          join(root, 'utils'),
+          join(root, 'composables/sub'),
+        ])
+        expect(exports.map(i => i.name)).toEqual(['utilU', 'ignoredSub', 'compB'])
+        expect(cwds.sort())
+          .toEqual([join(root, 'utils'), join(root, 'composables/sub')].sort())
+      }
+      finally {
+        vi.doUnmock('tinyglobby')
+        vi.resetModules()
+      }
+    })
+
+    it('preserves positive and negated filename globs starting with !', async () => {
+      const bangDir = await mkdtemp(join(tmpdir(), 'unimport-bang-'))
+      try {
+        const target = join(bangDir, '!special.ts')
+        const ordinary = join(bangDir, 'ordinary.ts')
+        await writeFile(target, 'export const special = 1\n')
+        await writeFile(ordinary, 'export const ordinary = 1\n')
+
+        expect(await scanFilesFromDir({ glob: `${bangDir}/!*.ts` })).toEqual([target])
+        expect(await scanFilesFromDir([
+          { glob: `${bangDir}/*.ts` },
+          { glob: `!${bangDir}/!*.ts` },
+        ])).toEqual([ordinary])
+      }
+      finally {
+        await rm(bangDir, { recursive: true, force: true })
+      }
+    })
+
+    it('scans existing directories when mixed with missing directories outside cwd', async () => {
+      const exports = await scanDirExports([
+        join(root, 'missing-a'),
+        join(root, 'utils'),
+        join(root, 'missing-b'),
+      ])
+      expect(exports.map(i => i.name)).toEqual(['utilU'])
+    })
+
+    it('deduplicates overlapping directories and preserves dir order', async () => {
+      const exports = await scanDirExports([
+        join(root, 'composables/sub'),
+        join(root, 'composables/**'),
+        `!${join(root, 'composables/excluded')}`,
+        `!${join(root, 'composables/**/*.ignore.ts')}`,
+      ])
+      expect(exports.map(i => i.name)).toEqual(['compB', 'compA'])
+    })
+
+    it('excludes entire directory when negated statically or via dynamic ancestor glob', async () => {
+      const staticNeg = await scanDirExports([
+        join(root, 'composables/excluded'),
+        `!${join(root, 'composables/excluded')}`,
+      ])
+      expect(staticNeg).toEqual([])
+
+      const parentStaticNeg = await scanDirExports([
+        join(root, 'composables/excluded/deep'),
+        `!${join(root, 'composables/excluded')}`,
+      ])
+      expect(parentStaticNeg).toEqual([])
+
+      const ancestorFileNeg = await scanDirExports([
+        join(root, 'composables/sub'),
+        `!${join(root, 'composables/**/*.ignore.ts')}`,
+      ])
+      expect(ancestorFileNeg.map(i => i.name)).toEqual(['compB'])
+
+      const ancestorDirNeg = await scanDirExports([
+        join(root, 'composables/sub'),
+        `!${join(root, 'composables/**/sub')}`,
+      ])
+      expect(ancestorDirNeg).toEqual([])
+    })
+
+    it('respects negation patterns for static file entries', async () => {
+      const exactNeg = await scanDirExports([
+        join(root, 'composables/a.ts'),
+        `!${join(root, 'composables/a.ts')}`,
+      ])
+      expect(exactNeg).toEqual([])
+
+      const globNeg = await scanDirExports([
+        join(root, 'composables/a.ts'),
+        `!${join(root, 'composables/*.ts')}`,
+      ])
+      expect(globNeg).toEqual([])
+    })
+
+    it('supports symlinked directories and relative globs in scanFilesFromDir', async () => {
+      const symlinkExports = await scanDirExports([join(root, 'utils-link')])
+      expect(symlinkExports.map(i => i.name)).toEqual(['utilU'])
+      expect(symlinkExports[0].from).toBe(join(root, 'utils-link/u.ts'))
+
+      const relFiles = await scanFilesFromDir(
+        [{ glob: 'composables/*.ts' }, { glob: '!composables/*.ignore.ts' }],
+        { cwd: root },
+      )
+      expect(relFiles).toEqual([join(root, 'composables/a.ts')])
+
+      const normalizedFiles = await scanFilesFromDir(
+        [{ glob: 'missing/*/../../composables/*.ts' }, { glob: '!*/../composables/a.ignore.ts' }],
+        { cwd: root },
+      )
+      expect(normalizedFiles).toEqual([join(root, 'composables/a.ts')])
+
+      const multiRelFiles = await scanFilesFromDir(
+        [{ glob: 'utils/*.ts' }, { glob: 'missing/*/../../composables/*.ts' }, { glob: '!composables/*.ignore.ts' }],
+        { cwd: root },
+      )
+      expect(multiRelFiles).toEqual([join(root, 'utils/u.ts'), join(root, 'composables/a.ts')])
     })
   })
 })

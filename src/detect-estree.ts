@@ -1,22 +1,67 @@
 import type { BlockStatement, CatchClause, Function, ImportDeclaration, Node, Pattern, Program } from 'estree'
 import type MagicString from 'magic-string'
+import type { InternalDetectImportResult } from './detect-regex'
+import type { ImportMapFilter } from './scan-code'
 import type { Import, InjectImportsOptions, UnimportContext } from './types'
 import { walk } from 'estree-walker'
+import { getImportMapFilter, VIRTUAL_MUTATED } from './scan-code'
 import { getMagicString } from './utils'
 
 export type ArgumentsType<T> = T extends (...args: infer U) => any ? U : never
 
-export function createEstreeDetector(parse: (code: string, id?: string) => Program) {
-  return async (
+export interface EstreeDetector {
+  (
     code: string | MagicString,
     ctx: UnimportContext,
     options?: InjectImportsOptions,
     id?: string,
-  ) => {
-    const s = getMagicString(code)
-    const map = await ctx.getImportMap()
+  ): Promise<InternalDetectImportResult>
+  sync: (
+    code: string | MagicString,
+    ctx: UnimportContext,
+    map: Map<string, Import>,
+    options?: InjectImportsOptions,
+    id?: string,
+  ) => InternalDetectImportResult
+}
 
-    let matchedImports: Import[] = []
+function finalizeEstreeResult(
+  code: string | MagicString,
+  original: string,
+  s: MagicString | undefined,
+  virtualMutated: boolean,
+  matchedImports: Import[],
+): InternalDetectImportResult {
+  const result: InternalDetectImportResult = {
+    get s() {
+      return s ??= getMagicString(code)
+    },
+    get strippedCode() {
+      return s && s.hasChanged() ? s.toString() : original
+    },
+    matchedImports,
+    isCJSContext: false,
+    firstOccurrence: 0, // TODO:
+  }
+  result[VIRTUAL_MUTATED] = virtualMutated
+  return result
+}
+
+export function createEstreeDetector(parse: (code: string, id?: string) => Program): EstreeDetector {
+  function detectCore(
+    code: string | MagicString,
+    ctx: UnimportContext,
+    map: Map<string, Import>,
+    hasMatchImportsAddon: boolean,
+    options?: InjectImportsOptions,
+    id?: string,
+  ) {
+    let s: MagicString | undefined = typeof code === 'string' ? undefined : code
+    const original = s ? s.original : (code as string)
+
+    const matchedImports: Import[] = []
+    let identifiers: Set<string> | undefined
+    let virtualMutated = false
 
     const enableAutoImport = options?.autoImport !== false
     const virtualImportNames = options?.transformVirtualImports !== false && ctx.options.virtualImports?.length
@@ -24,13 +69,13 @@ export function createEstreeDetector(parse: (code: string, id?: string) => Progr
       : undefined
 
     if (enableAutoImport || virtualImportNames) {
-      const ast = parse(s.original, id)
+      const ast = parse(original, id)
 
       let virtualRanges: [number, number][] | undefined
       let virtualImports: Import[] | undefined
       let onImportDeclaration: ((node: ImportDeclaration) => void) | undefined
 
-      if (virtualImportNames) {
+      if (virtualImportNames && original.includes('import')) {
         virtualRanges = []
         virtualImports = []
         onImportDeclaration = (node: ImportDeclaration) => {
@@ -39,8 +84,7 @@ export function createEstreeDetector(parse: (code: string, id?: string) => Progr
       }
 
       if (enableAutoImport) {
-        const hasMatchImportsAddon = ctx.addons.length > 0 && ctx.addons.some(addon => addon.matchImports)
-        const identifiers = walkEstreeFast(
+        identifiers = walkEstreeFast(
           ast,
           false,
           hasMatchImportsAddon ? undefined : map,
@@ -52,32 +96,62 @@ export function createEstreeDetector(parse: (code: string, id?: string) => Progr
           if (item && !item.disabled)
             matchedImports.push(item)
         }
-
-        for (const addon of ctx.addons)
-          matchedImports = await addon.matchImports?.call(ctx, identifiers, matchedImports) || matchedImports
       }
       else if (onImportDeclaration) {
         collectImportDeclarations(ast.body, onImportDeclaration)
       }
 
-      if (virtualRanges) {
+      if (virtualRanges && virtualRanges.length > 0) {
+        s ??= getMagicString(code)
         for (let i = 0; i < virtualRanges.length; i++) {
           const [start, end] = virtualRanges[i]
           s.remove(start, end)
         }
+        virtualMutated = true
       }
-      if (virtualImports?.length)
-        matchedImports.push(...virtualImports)
+
+      return { s, original, virtualMutated, matchedImports, virtualImports, identifiers }
     }
 
-    return {
-      s,
-      strippedCode: s.hasChanged() ? s.toString() : s.original,
-      matchedImports,
-      isCJSContext: false,
-      firstOccurrence: 0, // TODO:
-    }
+    return { s, original, virtualMutated, matchedImports, virtualImports: undefined, identifiers }
   }
+
+  const detector = async (
+    code: string | MagicString,
+    ctx: UnimportContext,
+    options?: InjectImportsOptions,
+    id?: string,
+  ): Promise<InternalDetectImportResult> => {
+    const map = await ctx.getImportMap()
+    const hasMatchImportsAddon = ctx.addons.length > 0 && ctx.addons.some(addon => addon.matchImports)
+    const core = detectCore(code, ctx, map, hasMatchImportsAddon, options, id)
+    let matchedImports = core.matchedImports
+
+    if (hasMatchImportsAddon && core.identifiers) {
+      for (const addon of ctx.addons)
+        matchedImports = await addon.matchImports?.call(ctx, core.identifiers, matchedImports) || matchedImports
+    }
+
+    if (core.virtualImports?.length)
+      matchedImports.push(...core.virtualImports)
+
+    return finalizeEstreeResult(code, core.original, core.s, core.virtualMutated, matchedImports)
+  }
+
+  detector.sync = (
+    code: string | MagicString,
+    ctx: UnimportContext,
+    map: Map<string, Import>,
+    options?: InjectImportsOptions,
+    id?: string,
+  ): InternalDetectImportResult => {
+    const core = detectCore(code, ctx, map, false, options, id)
+    if (core.virtualImports?.length)
+      core.matchedImports.push(...core.virtualImports)
+    return finalizeEstreeResult(code, core.original, core.s, core.virtualMutated, core.matchedImports)
+  }
+
+  return detector
 }
 
 export interface Scope {
@@ -101,6 +175,7 @@ interface WalkState {
   refNames: string[]
   refScopes: InternalScope[]
   filterMap: Map<string, Import> | undefined
+  filter: ImportMapFilter | undefined
   onImportDeclaration: ((node: ImportDeclaration) => void) | undefined
 }
 
@@ -177,8 +252,38 @@ function declarePattern(node: Pattern, state: WalkState) {
   }
 }
 
+function matchesFilterMap(name: string, filterMap: Map<string, Import>, filter: ImportMapFilter): boolean {
+  const len = name.length
+  if (len < filter.minLen || len > filter.maxLen)
+    return false
+  if (len < 32 && ((filter.lenMask >>> len) & 1) === 0)
+    return false
+  const c0 = name.charCodeAt(0)
+  if (len === 1) {
+    if (c0 < 128) {
+      if (!filter.singleChar[c0])
+        return false
+    }
+    else if (!filter.hasNonAscii) {
+      return false
+    }
+  }
+  else {
+    const c1 = name.charCodeAt(1)
+    if (c0 < 128 && c1 < 128) {
+      const idx = (c0 << 7) | c1
+      if ((filter.firstTwo[idx >>> 5] & (1 << (idx & 31))) === 0)
+        return false
+    }
+    else if (!filter.hasNonAscii) {
+      return false
+    }
+  }
+  return filterMap.has(name)
+}
+
 function stateDeclare(state: WalkState, name: string) {
-  if (state.filterMap !== undefined && !state.filterMap.has(name))
+  if (state.filterMap !== undefined && !matchesFilterMap(name, state.filterMap, state.filter!))
     return
   const scope = state.scopeCurrent
   if (scope.declarations === null)
@@ -187,7 +292,7 @@ function stateDeclare(state: WalkState, name: string) {
 }
 
 function stateRefer(state: WalkState, name: string) {
-  if (state.filterMap !== undefined && !state.filterMap.has(name))
+  if (state.filterMap !== undefined && !matchesFilterMap(name, state.filterMap, state.filter!))
     return
   if (state.scopes !== null) {
     const scope = state.scopeCurrent
@@ -230,9 +335,10 @@ function visitList(state: WalkState, list: any[]) {
 function visitExpr(state: WalkState, node: any) {
   if (!node)
     return
-  if (node.type === 'Identifier')
+  const type = node.type
+  if (type === 'Identifier')
     stateRefer(state, node.name)
-  else
+  else if (type !== 'Literal')
     visitNode(state, node)
 }
 
@@ -241,9 +347,10 @@ function visitExprList(state: WalkState, list: any[]) {
     const item = list[i]
     if (!item)
       continue
-    if (item.type === 'Identifier')
+    const type = item.type
+    if (type === 'Identifier')
       stateRefer(state, item.name)
-    else
+    else if (type !== 'Literal')
       visitNode(state, item)
   }
 }
@@ -252,16 +359,52 @@ function visitNode(state: WalkState, node: any) {
   if (!node)
     return
   switch (node.type) {
-    case 'Program':
-    case 'ClassBody':
-    case 'StaticBlock':
-    case 'TSModuleBlock':
-      visitList(state, node.body)
+    case 'CallExpression':
+    case 'NewExpression':
+      visitExpr(state, node.callee)
+      visitExprList(state, node.arguments)
+      return
+    case 'MemberExpression':
+      visitExpr(state, node.object)
+      if (node.computed)
+        visitExpr(state, node.property)
+      return
+    case 'Literal':
+    case 'Identifier':
+    case 'ThisExpression':
+    case 'Super':
+    case 'MetaProperty':
+      return
+    case 'ObjectExpression':
+    case 'ObjectPattern':
+      visitList(state, node.properties)
+      return
+    case 'Property':
+      if (node.computed)
+        visitExpr(state, node.key)
+      visitExpr(state, node.value)
+      return
+    case 'ArrayExpression':
+      visitExprList(state, node.elements)
       return
     case 'BlockStatement':
       statePushScope(state, node)
       visitList(state, node.body)
       statePopScope(state)
+      return
+    case 'VariableDeclaration':
+      visitList(state, node.declarations)
+      return
+    case 'VariableDeclarator':
+      if (node.id.type === 'Identifier') {
+        stateDeclare(state, node.id.name)
+      }
+      else {
+        declarePattern(node.id, state)
+        visitNode(state, node.id)
+      }
+      if (node.init)
+        visitExpr(state, node.init)
       return
     case 'ExpressionStatement':
     case 'ChainExpression':
@@ -274,91 +417,94 @@ function visitNode(state: WalkState, node: any) {
     case 'JSXExpressionContainer':
       visitExpr(state, node.expression)
       return
-    case 'VariableDeclaration':
-      visitList(state, node.declarations)
-      return
-    case 'VariableDeclarator':
-      declarePattern(node.id, state)
-      if (node.id.type !== 'Identifier')
-        visitNode(state, node.id)
-      if (node.init)
-        visitExpr(state, node.init)
-      return
-    case 'FunctionDeclaration':
-    case 'FunctionExpression':
     case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+    case 'FunctionDeclaration': {
       if (node.type === 'FunctionDeclaration' && node.id)
         stateDeclare(state, node.id.name)
       statePushScope(state, node)
-      for (let i = 0; i < node.params.length; i++) {
-        const param = node.params[i]
-        declarePattern(param, state)
-        if (param.type !== 'Identifier')
+      let allSimpleParams = true
+      const params = node.params
+      for (let i = 0; i < params.length; i++) {
+        const param = params[i]
+        if (param.type === 'Identifier') {
+          stateDeclare(state, param.name)
+        }
+        else {
+          allSimpleParams = false
+          declarePattern(param, state)
           visitNode(state, param)
+        }
       }
-      visitExpr(state, node.body)
+      if (allSimpleParams && state.scopes === null && node.body.type === 'BlockStatement')
+        visitList(state, node.body.body)
+      else
+        visitExpr(state, node.body)
       statePopScope(state)
       return
-    case 'CallExpression':
-    case 'NewExpression':
-      visitExpr(state, node.callee)
-      visitExprList(state, node.arguments)
-      return
-    case 'MemberExpression':
-      visitExpr(state, node.object)
-      if (node.computed)
-        visitExpr(state, node.property)
-      return
+    }
     case 'BinaryExpression':
     case 'LogicalExpression':
       visitExpr(state, node.left)
       visitExpr(state, node.right)
       return
+    case 'ReturnStatement':
     case 'UnaryExpression':
     case 'UpdateExpression':
     case 'AwaitExpression':
     case 'YieldExpression':
     case 'SpreadElement':
-    case 'ReturnStatement':
     case 'ThrowStatement':
       if (node.argument)
         visitExpr(state, node.argument)
+      return
+    case 'Program':
+    case 'ClassBody':
+    case 'StaticBlock':
+    case 'TSModuleBlock':
+      visitList(state, node.body)
+      return
+    case 'ImportDeclaration':
+      state.onImportDeclaration?.(node)
+      for (let i = 0; i < node.specifiers.length; i++)
+        stateDeclare(state, node.specifiers[i].local.name)
+      return
+    case 'ExportNamedDeclaration':
+      if (node.declaration)
+        visitNode(state, node.declaration)
+      return
+    case 'ExportDefaultDeclaration':
+      visitExpr(state, node.declaration)
+      return
+    case 'IfStatement':
+      visitExpr(state, node.test)
+      visitNode(state, node.consequent)
+      if (node.alternate)
+        visitNode(state, node.alternate)
       return
     case 'ConditionalExpression':
       visitExpr(state, node.test)
       visitExpr(state, node.consequent)
       visitExpr(state, node.alternate)
       return
-    case 'SequenceExpression':
-      visitExprList(state, node.expressions)
-      return
-    case 'ArrayExpression':
-      visitExprList(state, node.elements)
-      return
-    case 'ObjectExpression':
-    case 'ObjectPattern':
-      visitList(state, node.properties)
-      return
-    case 'Property':
-      if (node.computed)
-        visitExpr(state, node.key)
-      visitExpr(state, node.value)
-      return
-    case 'ArrayPattern':
-      visitList(state, node.elements)
-      return
-    case 'AssignmentPattern':
     case 'AssignmentExpression':
+    case 'AssignmentPattern':
       if (node.left.type !== 'Identifier')
         visitNode(state, node.left)
       visitExpr(state, node.right)
       return
+    case 'TemplateLiteral':
+      visitExprList(state, node.expressions)
+      return
+    case 'SequenceExpression':
+      visitExprList(state, node.expressions)
+      return
+    case 'ArrayPattern':
+      visitList(state, node.elements)
+      return
     case 'RestElement':
       if (node.argument.type !== 'Identifier')
         visitNode(state, node.argument)
-      return
-    case 'TemplateLiteral':
-      visitExprList(state, node.expressions)
       return
     case 'TaggedTemplateExpression':
       visitExpr(state, node.tag)
@@ -368,12 +514,6 @@ function visitNode(state: WalkState, node: any) {
       visitExpr(state, node.source)
       if (node.options)
         visitExpr(state, node.options)
-      return
-    case 'IfStatement':
-      visitExpr(state, node.test)
-      visitNode(state, node.consequent)
-      if (node.alternate)
-        visitNode(state, node.alternate)
       return
     case 'WhileStatement':
     case 'DoWhileStatement':
@@ -411,16 +551,26 @@ function visitNode(state: WalkState, node: any) {
       if (node.finalizer)
         visitNode(state, node.finalizer)
       return
-    case 'CatchClause':
+    case 'CatchClause': {
       statePushScope(state, node)
+      let simpleParam = true
       if (node.param) {
-        declarePattern(node.param, state)
-        if (node.param.type !== 'Identifier')
+        if (node.param.type === 'Identifier') {
+          stateDeclare(state, node.param.name)
+        }
+        else {
+          simpleParam = false
+          declarePattern(node.param, state)
           visitNode(state, node.param)
+        }
       }
-      visitNode(state, node.body)
+      if (simpleParam && state.scopes === null && node.body.type === 'BlockStatement')
+        visitList(state, node.body.body)
+      else
+        visitNode(state, node.body)
       statePopScope(state)
       return
+    }
     case 'LabeledStatement':
     case 'TSModuleDeclaration':
       if (node.body)
@@ -455,18 +605,6 @@ function visitNode(state: WalkState, node: any) {
         visitExpr(state, node.key)
       if (node.value)
         visitExpr(state, node.value)
-      return
-    case 'ImportDeclaration':
-      state.onImportDeclaration?.(node)
-      for (let i = 0; i < node.specifiers.length; i++)
-        stateDeclare(state, node.specifiers[i].local.name)
-      return
-    case 'ExportNamedDeclaration':
-      if (node.declaration)
-        visitNode(state, node.declaration)
-      return
-    case 'ExportDefaultDeclaration':
-      visitExpr(state, node.declaration)
       return
     case 'JSXElement':
       visitNode(state, node.openingElement)
@@ -509,11 +647,6 @@ function visitNode(state: WalkState, node: any) {
         visitNode(state, node.initializer)
       return
     // Leaf and TS type-only nodes: nothing to collect
-    case 'Literal':
-    case 'Identifier':
-    case 'ThisExpression':
-    case 'Super':
-    case 'MetaProperty':
     case 'BreakStatement':
     case 'ContinueStatement':
     case 'EmptyStatement':
@@ -569,6 +702,9 @@ function isDefinedInScope(
   return false
 }
 
+const sharedRefNames: string[] = []
+const sharedRefScopes: InternalScope[] = []
+
 function walkEstreeFast(
   ast: Node,
   collectScopes: boolean,
@@ -582,49 +718,63 @@ function walkEstreeFast(
     references: null,
     index: 0,
   }
+  const refNames = collectScopes ? [] : sharedRefNames
+  const refScopes = collectScopes ? [] : sharedRefScopes
+  if (!collectScopes) {
+    refNames.length = 0
+    refScopes.length = 0
+  }
   const state: WalkState = {
     scopeCurrent: rootScope,
     scopes: collectScopes ? [rootScope] : null,
-    refNames: [],
-    refScopes: [],
+    refNames,
+    refScopes,
     filterMap,
+    filter: filterMap ? getImportMapFilter(filterMap) : undefined,
     onImportDeclaration,
   }
 
-  visitNode(state, ast)
+  try {
+    visitNode(state, ast)
 
-  const unmatched = new Set<string>()
-  const scopes = state.scopes
-  if (scopes !== null) {
-    const materializedScopes: Scope[] = []
-    for (let i = 0; i < scopes.length; i++) {
-      const scope = scopes[i]
-      if (scope.references !== null) {
-        for (const name of scope.references) {
-          if (!isDefinedInScope(scope, name))
-            unmatched.add(name)
+    const unmatched = new Set<string>()
+    const scopes = state.scopes
+    if (scopes !== null) {
+      const materializedScopes: Scope[] = []
+      for (let i = 0; i < scopes.length; i++) {
+        const scope = scopes[i]
+        if (scope.references !== null) {
+          for (const name of scope.references) {
+            if (!isDefinedInScope(scope, name))
+              unmatched.add(name)
+          }
         }
+        materializedScopes.push({
+          node: scope.node,
+          parent: scope.parent ? materializedScopes[scope.parent.index] : undefined,
+          declarations: scope.declarations ?? new Set(),
+          references: scope.references ?? new Set(),
+        })
       }
-      materializedScopes.push({
-        node: scope.node,
-        parent: scope.parent ? materializedScopes[scope.parent.index] : undefined,
-        declarations: scope.declarations ?? new Set(),
-        references: scope.references ?? new Set(),
-      })
+      return { unmatched, scopes: materializedScopes }
     }
-    return { unmatched, scopes: materializedScopes }
-  }
 
-  const { refNames, refScopes } = state
-  for (let i = 0; i < refNames.length; i++) {
-    const name = refNames[i]
-    if (unmatched.has(name))
-      continue
-    if (!isDefinedInScope(refScopes[i], name))
-      unmatched.add(name)
-  }
+    for (let i = 0; i < refNames.length; i++) {
+      const name = refNames[i]
+      if (unmatched.has(name))
+        continue
+      if (!isDefinedInScope(refScopes[i], name))
+        unmatched.add(name)
+    }
 
-  return { unmatched, scopes: [] as Scope[] }
+    return { unmatched, scopes: [] as Scope[] }
+  }
+  finally {
+    if (!collectScopes) {
+      refNames.length = 0
+      refScopes.length = 0
+    }
+  }
 }
 
 export function traveseScopes(ast: Node, additionalWalk?: ArgumentsType<typeof walk>[1]) {
@@ -641,6 +791,7 @@ export function traveseScopes(ast: Node, additionalWalk?: ArgumentsType<typeof w
     refNames: [],
     refScopes: [],
     filterMap: undefined,
+    filter: undefined,
     onImportDeclaration: undefined,
   }
 

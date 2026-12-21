@@ -1,14 +1,17 @@
 import type { Program } from 'estree'
 import type MagicString from 'magic-string'
-import type { InjectImportsOptions, UnimportContext } from './types'
+import type { InternalDetectImportResult } from './detect-regex'
+import type { Import, InjectImportsOptions, UnimportContext } from './types'
 import { importModule, isPackageExists } from 'local-pkg'
 import { createEstreeDetector } from './detect-estree'
 
 type Parse = (code: string, options: { sourceType: 'module', ecmaVersion: 'latest', locations: boolean }) => unknown
+type Detector = ReturnType<typeof createEstreeDetector>
 
-let detectorPromise: ReturnType<typeof loadDetector> | undefined
+let detector: Detector | undefined
+let detectorPromise: Promise<Detector> | undefined
 
-async function loadDetector() {
+async function loadDetector(): Promise<Detector> {
   if (!isPackageExists('acorn')) {
     throw new Error(
       '[unimport] the `acorn` parser requires `acorn` to be installed.',
@@ -22,14 +25,29 @@ async function loadDetector() {
   }) as Program)
 }
 
-export async function detectImportsAcorn(
+export function detectImportsAcornSync(
+  code: string | MagicString,
+  ctx: UnimportContext,
+  map: Map<string, Import>,
+  options?: InjectImportsOptions,
+  // eslint-disable-next-line unused-imports/no-unused-vars
+  id?: string,
+): InternalDetectImportResult | undefined {
+  return detector?.sync(code, ctx, map, options)
+}
+
+export function detectImportsAcorn(
   code: string | MagicString,
   ctx: UnimportContext,
   options?: InjectImportsOptions,
   // eslint-disable-next-line unused-imports/no-unused-vars
   id?: string,
 ) {
-  detectorPromise ??= loadDetector()
-  const detector = await detectorPromise
-  return detector(code, ctx, options)
+  if (detector)
+    return detector(code, ctx, options)
+  detectorPromise ??= loadDetector().then((loaded) => {
+    detector = loaded
+    return loaded
+  })
+  return detectorPromise.then(loaded => loaded(code, ctx, options))
 }

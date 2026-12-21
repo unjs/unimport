@@ -4,6 +4,7 @@ import process from 'node:process'
 import { resolve } from 'pathe'
 import { camelCase, kebabCase } from 'scule'
 import { compareStrings } from '../dts'
+import { SHOULD_TRANSFORM } from '../scan-code'
 import { stringifyImports } from '../utils'
 
 const RE_BACKSLASH = /\\/g
@@ -72,6 +73,9 @@ export function vueDirectivesAddon(
 
   const self = {
     name: VUE_DIRECTIVES_NAME,
+    [SHOULD_TRANSFORM](code: string) {
+      return code.includes(CONTEXT_SOURCE)
+    },
     async transform(s, id) {
       if (!s.original.includes(CONTEXT_SOURCE))
         return s
@@ -200,7 +204,7 @@ ${directives}
   }
 }`
     },
-  } satisfies Addon
+  } satisfies Addon & { [SHOULD_TRANSFORM]?: (code: string) => boolean }
 
   return self
 }

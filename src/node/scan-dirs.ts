@@ -2,6 +2,7 @@ import type { Import, ScanDir, ScanDirExportsOptions } from '../types'
 import type { FastExport } from './scan-exports-fast'
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { posix } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolve as mllyResolve } from 'mlly'
@@ -146,28 +147,318 @@ export function normalizeScanDirs(dirs: (string | ScanDir)[], options?: ScanDirE
 interface ScannedDirFiles {
   files: string[]
   fileDirIndices: number[] | undefined
-  dirMatchers: ((input: string) => boolean)[] | undefined
+  dirMatchers: (((input: string) => boolean) | undefined)[] | undefined
+}
+
+interface ParsedGlobPattern {
+  base: string
+  remainder: string
+  isDynamic: boolean
+}
+
+interface ParsedNegation {
+  absBase: string
+  remainder: string
+  isDynamic: boolean
+  getMatcher: () => (input: string) => boolean
+}
+
+const RE_WIN_DRIVE = /^[A-Z]:$/i
+const RE_WIN32_NON_ESCAPE_BACKSLASH = /\\(?![()[\]{}!*+?@|])/g
+const IS_WIN = process.platform === 'win32'
+
+function isGlobMeta(str: string, index: number): boolean {
+  const ch = str.charCodeAt(index)
+  if (
+    ch === 42 || ch === 63 || ch === 91 || ch === 93
+    || ch === 123 || ch === 125 || ch === 40 || ch === 41 || ch === 124
+  ) {
+    return true
+  }
+  if ((ch === 33 || ch === 43 || ch === 64) && str.charCodeAt(index + 1) === 40)
+    return true
+  return false
+}
+
+function extractStaticBase(pattern: string): ParsedGlobPattern {
+  if (!pattern)
+    return { base: '', remainder: '', isDynamic: false }
+
+  const slashNormalized = IS_WIN ? pattern.replace(RE_WIN32_NON_ESCAPE_BACKSLASH, '/') : pattern
+  const normalized = posix.normalize(slashNormalized)
+  const trimmed = normalized.length > 1 && normalized.endsWith('/') && !(normalized.length === 3 && normalized[1] === ':')
+    ? normalized.slice(0, -1)
+    : normalized
+
+  if (!trimmed)
+    return { base: '', remainder: '', isDynamic: false }
+
+  const staticSegments: string[] = []
+  const len = trimmed.length
+  let segStart = 0
+  let remainder = ''
+  let isDynamic = false
+
+  while (segStart <= len) {
+    const slashIdx = trimmed.indexOf('/', segStart)
+    const segEnd = slashIdx === -1 ? len : slashIdx
+
+    let unescaped = ''
+    let dynamic = false
+    for (let i = segStart; i < segEnd; i++) {
+      const ch = trimmed.charCodeAt(i)
+      if (ch === 92 && i + 1 < segEnd) {
+        unescaped += trimmed[i + 1]
+        i++
+        continue
+      }
+      if (isGlobMeta(trimmed, i)) {
+        dynamic = true
+        break
+      }
+      unescaped += trimmed[i]
+    }
+
+    if (dynamic) {
+      remainder = trimmed.slice(segStart)
+      isDynamic = true
+      break
+    }
+
+    staticSegments.push(unescaped)
+    if (slashIdx === -1)
+      break
+    segStart = slashIdx + 1
+  }
+
+  let base = ''
+  if (staticSegments.length === 1 && staticSegments[0] === '')
+    base = '/'
+  else if (staticSegments.length === 1 && RE_WIN_DRIVE.test(staticSegments[0]))
+    base = `${staticSegments[0]}/`
+  else if (staticSegments.length > 0)
+    base = staticSegments.join('/')
+
+  return { base, remainder, isDynamic }
+}
+
+function escapeLeadingBang(pattern: string): string {
+  return pattern[0] === '!' && pattern[1] !== '(' ? `\\${pattern}` : pattern
+}
+
+function buildAbsolutePattern(absBase: string, remainder: string, isDynamic: boolean): string {
+  const escapedBase = escapePath(absBase)
+  if (!isDynamic)
+    return escapedBase
+  return escapedBase.endsWith('/') ? `${escapedBase}${remainder}` : `${escapedBase}/${remainder}`
+}
+
+function isSubpath(child: string, parent: string): boolean {
+  if (child === parent)
+    return false
+  if (parent.endsWith('/'))
+    return child.startsWith(parent)
+  return child.startsWith(`${parent}/`)
+}
+
+function isPathExcluded(file: string, neg: ParsedNegation): boolean {
+  if (!neg.isDynamic)
+    return file === neg.absBase || isSubpath(file, neg.absBase)
+  if (file !== neg.absBase && !isSubpath(file, neg.absBase))
+    return false
+  const matcher = neg.getMatcher()
+  if (matcher(file))
+    return true
+  let current = dirname(file)
+  while (current !== file && isSubpath(current, neg.absBase)) {
+    if (matcher(current))
+      return true
+    const parent = dirname(current)
+    if (parent === current)
+      break
+    current = parent
+  }
+  return false
 }
 
 async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, trackDirIndices = false): Promise<ScannedDirFiles> {
   const dirGlobs = dirs.map(i => i.glob)
-  const rawFiles = await glob(
-    dirGlobs,
-    {
-      absolute: true,
-      cwd: options?.cwd || process.cwd(),
-      onlyFiles: true,
-      followSymbolicLinks: true,
-      expandDirectories: false,
-    },
-  )
+  const fallbackCwd = resolve(options?.cwd || process.cwd())
+
+  const positives: Array<{ parsed: ParsedGlobPattern, absBase: string }> = []
+  const positiveAbsPatterns: (string | undefined)[] = Array.from({ length: dirGlobs.length })
+  const negations: ParsedNegation[] = []
+
+  for (let i = 0; i < dirGlobs.length; i++) {
+    const pattern = dirGlobs[i]
+    if (!pattern)
+      continue
+    if (pattern[0] !== '!' || pattern[1] === '(') {
+      const parsed = extractStaticBase(pattern)
+      const absBase = parsed.base ? resolve(fallbackCwd, parsed.base) : fallbackCwd
+      positives.push({ parsed, absBase })
+      positiveAbsPatterns[i] = buildAbsolutePattern(absBase, parsed.remainder, parsed.isDynamic)
+    }
+    else if (pattern[1] !== '!' || pattern[2] === '(') {
+      const parsed = extractStaticBase(pattern.slice(1))
+      const absBase = parsed.base ? resolve(fallbackCwd, parsed.base) : fallbackCwd
+      let compiled: ((input: string) => boolean) | undefined
+      negations.push({
+        absBase,
+        remainder: parsed.remainder,
+        isDynamic: parsed.isDynamic,
+        getMatcher() {
+          if (!compiled)
+            compiled = pm(buildAbsolutePattern(absBase, parsed.remainder, parsed.isDynamic), { posix: true })
+          return compiled
+        },
+      })
+    }
+  }
+
+  const statCache = new Map<string, 'dir' | 'file' | 'missing'>()
+  function statPath(path: string): 'dir' | 'file' | 'missing' {
+    let kind = statCache.get(path)
+    if (kind !== undefined)
+      return kind
+    try {
+      const st = statSync(path)
+      kind = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'missing'
+    }
+    catch {
+      kind = 'missing'
+    }
+    statCache.set(path, kind)
+    return kind
+  }
+
+  const directFiles: string[] = []
+  const groupsByCwd = new Map<string, string[]>()
+
+  for (let i = 0; i < positives.length; i++) {
+    const { parsed, absBase } = positives[i]
+    const kind = statPath(absBase)
+    if (kind === 'missing')
+      continue
+    if (!parsed.isDynamic) {
+      if (kind === 'file')
+        directFiles.push(normalize(absBase))
+      continue
+    }
+    if (kind !== 'dir')
+      continue
+    let group = groupsByCwd.get(absBase)
+    if (!group) {
+      group = []
+      groupsByCwd.set(absBase, group)
+    }
+    group.push(escapeLeadingBang(parsed.remainder))
+  }
+
+  if (groupsByCwd.size === 0 && directFiles.length === 0) {
+    return {
+      files: [],
+      fileDirIndices: trackDirIndices ? [] : undefined,
+      dirMatchers: undefined,
+    }
+  }
+
+  const globTasks: Promise<{ files: string[], postNegations: ParsedNegation[] }>[] = []
+  for (const [groupCwd, patterns] of groupsByCwd) {
+    let groupExcluded = false
+    const localNegations: string[] = []
+    const postNegations: ParsedNegation[] = []
+
+    for (let i = 0; i < negations.length; i++) {
+      const neg = negations[i]
+      if (!neg.isDynamic && (neg.absBase === groupCwd || isSubpath(groupCwd, neg.absBase))) {
+        groupExcluded = true
+        break
+      }
+      if (neg.absBase === groupCwd) {
+        localNegations.push(`!${escapeLeadingBang(neg.remainder)}`)
+      }
+      else if (isSubpath(neg.absBase, groupCwd)) {
+        const relBase = neg.absBase.slice(groupCwd.endsWith('/') ? groupCwd.length : groupCwd.length + 1)
+        const escapedRel = escapePath(relBase)
+        localNegations.push(neg.isDynamic ? `!${escapedRel}/${neg.remainder}` : `!${escapedRel}`)
+      }
+      else if (isSubpath(groupCwd, neg.absBase)) {
+        postNegations.push(neg)
+      }
+    }
+
+    if (groupExcluded)
+      continue
+
+    const groupPatterns = localNegations.length > 0 ? [...patterns, ...localNegations] : patterns
+    globTasks.push(
+      glob(
+        groupPatterns,
+        {
+          absolute: true,
+          cwd: groupCwd,
+          onlyFiles: true,
+          followSymbolicLinks: true,
+          expandDirectories: false,
+        },
+      ).then(files => ({ files, postNegations })),
+    )
+  }
+
+  const globResults = globTasks.length > 0 ? await Promise.all(globTasks) : []
 
   const fileFilter = options?.fileFilter
+  const seen = new Set<string>()
   const files: string[] = []
-  for (let i = 0; i < rawFiles.length; i++) {
-    const file = normalize(rawFiles[i])
+
+  for (let i = 0; i < directFiles.length; i++) {
+    const file = directFiles[i]
+    if (seen.has(file))
+      continue
+    let excluded = false
+    for (let j = 0; j < negations.length; j++) {
+      if (isPathExcluded(file, negations[j])) {
+        excluded = true
+        break
+      }
+    }
+    if (excluded)
+      continue
+    seen.add(file)
     if (!fileFilter || fileFilter(file))
       files.push(file)
+  }
+
+  for (let r = 0; r < globResults.length; r++) {
+    const { files: rawFiles, postNegations } = globResults[r]
+    for (let i = 0; i < rawFiles.length; i++) {
+      const file = normalize(rawFiles[i])
+      if (seen.has(file))
+        continue
+      if (postNegations.length > 0) {
+        let excluded = false
+        for (let j = 0; j < postNegations.length; j++) {
+          if (isPathExcluded(file, postNegations[j])) {
+            excluded = true
+            break
+          }
+        }
+        if (excluded)
+          continue
+      }
+      seen.add(file)
+      if (!fileFilter || fileFilter(file))
+        files.push(file)
+    }
+  }
+
+  if (files.length === 0) {
+    return {
+      files: [],
+      fileDirIndices: trackDirIndices ? [] : undefined,
+      dirMatchers: undefined,
+    }
   }
 
   if (dirs.length <= 1) {
@@ -179,14 +470,15 @@ async function scanDirFiles(dirs: ScanDir[], options?: ScanDirExportsOptions, tr
     }
   }
 
-  const dirMatchers = dirGlobs.map(g => pm(g))
+  const dirMatchers = positiveAbsPatterns.map(p => p ? pm(p, { posix: true }) : undefined)
   const buckets: (string[] | undefined)[] = Array.from({ length: dirMatchers.length })
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i]
     let index = -1
     for (let j = 0; j < dirMatchers.length; j++) {
-      if (dirMatchers[j](file)) {
+      const match = dirMatchers[j]
+      if (match && match(file)) {
         index = j
         break
       }
@@ -243,6 +535,8 @@ export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanD
   const mixedTypes = hasTrue && hasFalse
 
   const { files, fileDirIndices, dirMatchers } = await scanDirFiles(normalizedDirs, options, mixedTypes)
+  if (files.length === 0)
+    return []
 
   let typeMatchers: ((input: string) => boolean)[] | undefined
   if (mixedTypes) {
@@ -250,7 +544,7 @@ export async function scanDirExports(dirs: (string | ScanDir)[], options?: ScanD
     for (let i = 0; i < normalizedDirs.length; i++) {
       const dir = normalizedDirs[i]
       if (!dir.glob.startsWith('!') && dir.types)
-        typeMatchers.push(dirMatchers ? dirMatchers[i] : pm(dir.glob))
+        typeMatchers.push(dirMatchers?.[i] ?? pm(dir.glob))
     }
   }
 
