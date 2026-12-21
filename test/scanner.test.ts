@@ -370,3 +370,53 @@ describe('generatePrependBoundarySourceMap parity with MagicString', () => {
     })
   }
 })
+
+describe('ts type assertions and generic type arguments', () => {
+  it('injects imports after type assertions with string-literal type arguments', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      `const c = d as Pick<C, 'a'>\nconst state = ref(1)`,
+      `const c = d as Pick<C, 'a' | 'b'>\nconst state = ref(1)`,
+      `const c = d as Pick<C, "a">\nconst state = ref(1)`,
+      `const s = new Box<Extract<T, { kind: 'a' }>>()\nconst state = ref(1)`,
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('does not treat identifiers inside generic type arguments as variable declarators', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      `const m = new Map<string, ref>()\nconst state = ref(1)`,
+      `const m = x as Map<string, ref>\nconst state = ref(1)`,
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('injects imports after as const without a semicolon', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      `const a = 'x' as const\nref(a)`,
+      `const a = 'x' as const\nconst state = ref(a)`,
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('preserves multi-declarator parsing after as const and comparisons', async () => {
+    const { injectImports } = createVueUnimport()
+    const code1 = `const a = 'x' as const, ref = 2\nconsole.log(a, ref)`
+    expect((await injectImports(code1, 'file.ts')).code).toBe(code1)
+
+    const code2 = `const x = a < ref(), watch = computed() > d\nconsole.log(x, watch)`
+    expect((await injectImports(code2, 'file.ts')).code)
+      .toBe(`import { ref, computed } from 'vue';\n${code2}`)
+  })
+})

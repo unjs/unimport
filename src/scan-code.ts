@@ -924,6 +924,150 @@ function skipGenericParams(code: string, start: number, len: number): number {
   return depth === 0 ? i : start
 }
 
+function trySkipTypeArguments(code: string, start: number, len: number): number {
+  let i = start + 1
+  let angle = 1
+  let paren = 0
+  let brace = 0
+  let bracket = 0
+
+  while (i < len && angle > 0) {
+    const c = code.charCodeAt(i)
+    if (c === 39 || c === 34) {
+      i = skipString(code, i, len, c)
+    }
+    else if (c === 96) {
+      i++
+      while (i < len) {
+        const tc = code.charCodeAt(i)
+        if (tc === 96) {
+          i++
+          break
+        }
+        if (tc === 92) {
+          i += 2
+          continue
+        }
+        i++
+      }
+    }
+    else if (c === 47 && (code.charCodeAt(i + 1) === 47 || code.charCodeAt(i + 1) === 42)) {
+      i = skipWsAndComments(code, i, len)
+    }
+    else if (c === 40) {
+      paren++
+      i++
+    }
+    else if (c === 41) {
+      if (paren === 0)
+        return -1
+      paren--
+      i++
+    }
+    else if (c === 91) {
+      bracket++
+      i++
+    }
+    else if (c === 93) {
+      if (bracket === 0)
+        return -1
+      bracket--
+      i++
+    }
+    else if (c === 123) {
+      brace++
+      i++
+    }
+    else if (c === 125) {
+      if (brace === 0)
+        return -1
+      brace--
+      i++
+    }
+    else if (c === 60) {
+      angle++
+      i++
+    }
+    else if (c === 62) {
+      angle--
+      i++
+    }
+    else if (c === 61) {
+      if (code.charCodeAt(i + 1) === 62) {
+        i += 2
+      }
+      else if (paren === 0 && brace === 0 && bracket === 0) {
+        return -1
+      }
+      else {
+        i++
+      }
+    }
+    else if (paren === 0 && brace === 0 && bracket === 0) {
+      if (c === 59)
+        return -1
+      if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124))
+        return -1
+      i++
+    }
+    else {
+      i++
+    }
+  }
+
+  if (angle !== 0 || paren !== 0 || brace !== 0 || bracket !== 0)
+    return -1
+
+  // Disambiguate comparisons like `a < b > c` or `a < b > 0` on the same line
+  let j = i
+  let sawNewline = false
+  while (j < len) {
+    const ch = code.charCodeAt(j)
+    if (ch === 32 || ch === 9 || ch === 12 || ch === 11) {
+      j++
+    }
+    else if (isLineTerminator(ch)) {
+      sawNewline = true
+      break
+    }
+    else if (ch === 47 && (code.charCodeAt(j + 1) === 47 || code.charCodeAt(j + 1) === 42)) {
+      const next = skipWsAndComments(code, j, len)
+      for (let k = j; k < next; k++) {
+        if (isLineTerminator(code.charCodeAt(k))) {
+          sawNewline = true
+          break
+        }
+      }
+      j = next
+      if (sawNewline)
+        break
+    }
+    else {
+      break
+    }
+  }
+
+  if (!sawNewline && j < len) {
+    const nc = code.charCodeAt(j)
+    if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57))
+      return -1
+    if (isIdentStart(nc)) {
+      const nEnd = scanIdentEnd(code, j, len)
+      if (
+        !matchWord(code, j, nEnd, 'as')
+        && !matchWord(code, j, nEnd, 'satisfies')
+        && !matchWord(code, j, nEnd, 'in')
+        && !matchWord(code, j, nEnd, 'instanceof')
+        && !matchWord(code, j, nEnd, 'extends')
+      ) {
+        return -1
+      }
+    }
+  }
+
+  return i
+}
+
 function skipBalancedExpr(code: string, start: number, end: number, stopChar1: number, stopChar2: number): number {
   let j = start
   let p = 0
@@ -1668,6 +1812,19 @@ export function scanCode(
 
         case 99: { // const, class, catch, case
           if (idLen === 5 && matchWord(code, idStart, idEnd, 'const')) {
+            if (
+              !nl
+              && prevK === K_IDENT
+              && prevE >= 2
+              && code.charCodeAt(prevE - 2) === 97
+              && code.charCodeAt(prevE - 1) === 115
+              && (prevE === 2 || !isIdentPart(code.charCodeAt(prevE - 3)))
+            ) {
+              prevKind = K_IDENT
+              prevEnd = idEnd
+              handledKw = true
+              break
+            }
             const np = skipWsAndComments(code, idEnd, len)
             if (np < len && isIdentStart(code.charCodeAt(np))) {
               const kwEnd = scanIdentEnd(code, np, len)
@@ -2433,14 +2590,18 @@ export function scanCode(
         if (declTop > 0) {
           const dt = declTop - 1
           if (braceDepth === dBrace[dt] && parenDepth === dParen[dt] && bracketDepth === dBracket[dt]) {
-            parseDeclFrom = skipWsAndComments(code, i, len)
-            parseDeclTarget = dTarget[dt]
-            parseDeclIsFor = dIsFor[dt] === 1
-            pendingBraceIsFn = false
-            pendingBraceStart = -1
-            pendingBraceBindings = undefined
-            pendingFnName = undefined
-            continue
+            const nextDecl = skipWsAndComments(code, i, len)
+            const nc = nextDecl < len ? code.charCodeAt(nextDecl) : 0
+            if (nextDecl < len && (isIdentStart(nc) || nc === 123 || nc === 91)) {
+              parseDeclFrom = nextDecl
+              parseDeclTarget = dTarget[dt]
+              parseDeclIsFor = dIsFor[dt] === 1
+              pendingBraceIsFn = false
+              pendingBraceStart = -1
+              pendingBraceBindings = undefined
+              pendingFnName = undefined
+              continue
+            }
           }
         }
         prevKind = K_REGEX_PUNCT
@@ -2653,6 +2814,14 @@ export function scanCode(
       }
 
       case 60: { // `<`
+        if (prevKind === K_IDENT) {
+          const afterTypeArgs = trySkipTypeArguments(code, i, len)
+          if (afterTypeArgs !== -1) {
+            i = afterTypeArgs
+            prevKind = K_IDENT
+            break
+          }
+        }
         i++
         prevKind = K_LT
         break
