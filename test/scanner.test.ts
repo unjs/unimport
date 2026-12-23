@@ -439,6 +439,8 @@ describe('ts type assertions and generic type arguments', () => {
       'const c = d as Foo<`${ /* }`> */ string }`>\nconst state = ref(1)\n',
       `const c = d as Map<{ m(): void }, ref>\nref()\n`,
       `const y = a < foo<T, ref>(1) === true\nref()\n`,
+      `const y = a < { x: ref(1) } > (2)\n`,
+      `const y = ${Array.from({ length: 2000 }, (_, i) => `v${i}`).join(' < ')} > z; ref()\n`,
     ]
     for (const code of cases) {
       expect((await injectImports(code, 'file.ts')).code)

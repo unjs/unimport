@@ -974,33 +974,85 @@ function skipTemplatePlaceholder(code: string, i: number, len: number): number {
 }
 
 interface TypeArgumentScanCache {
-  // Start of a `<` already proven not to begin type arguments, and the index up to
-  // which that proof holds. Later `<` inside the range fail for the same reason.
-  failStart: number
-  failEnd: number
+  // Indices of `<` already proven not to close as valid type arguments.
+  failedStarts: Set<number>
+}
+
+function isObjectTypeMethodSignature(code: string, identStart: number, openParen: number, len: number): boolean {
+  // A method signature in an object type is preceded by `{`, `;`, `,`, or a line break
+  // (not `:` as in `{ x: ref(1) }`), and its parameter list is followed by `:`.
+  let prev = identStart - 1
+  let sawNewline = false
+  while (prev >= 0) {
+    const ch = code.charCodeAt(prev)
+    if (ch === 10 || ch === 13) {
+      sawNewline = true
+      prev--
+    }
+    else if (ch === 32 || ch === 9) {
+      prev--
+    }
+    else {
+      break
+    }
+  }
+  const prevChar = prev >= 0 ? code.charCodeAt(prev) : 0
+  if (prevChar === 58 || (!sawNewline && prevChar !== 123 && prevChar !== 59 && prevChar !== 44)) {
+    return false
+  }
+  // Scan past balanced parentheses of the method signature and check for `: ReturnType`
+  let p = openParen + 1
+  let depth = 1
+  while (p < len && depth > 0) {
+    const ch = code.charCodeAt(p)
+    if (ch === 39 || ch === 34) {
+      p = skipString(code, p, len, ch)
+    }
+    else if (ch === 96) {
+      p = skipTemplateLiteral(code, p + 1, len)
+    }
+    else if (ch === 47 && (code.charCodeAt(p + 1) === 47 || code.charCodeAt(p + 1) === 42)) {
+      p = skipWsAndComments(code, p, len)
+    }
+    else if (ch === 40) {
+      depth++
+      p++
+    }
+    else if (ch === 41) {
+      depth--
+      p++
+    }
+    else {
+      p++
+    }
+  }
+  if (depth !== 0)
+    return false
+  const afterParen = skipWsAndComments(code, p, len)
+  return code.charCodeAt(afterParen) === 58
 }
 
 function trySkipTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
-  if (start > cache.failStart && start < cache.failEnd)
+  if (cache.failedStarts.has(start))
     return -1
-  const scan = scanTypeArguments(code, start, len)
-  // Only reuse the failure when the range contains no `>`, so no `<` inside it can close.
-  if (scan.result === -1 && !scan.sawClose) {
-    cache.failStart = start
-    cache.failEnd = scan.end
-  }
-  return scan.result
+  return scanTypeArguments(code, start, len, cache)
 }
 
-function scanTypeArguments(code: string, start: number, len: number): { result: number, end: number, sawClose: boolean } {
+function scanTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
   let i = start + 1
-  let angle = 1
+  const openAngles: number[] = [start]
   let paren = 0
   let brace = 0
   let bracket = 0
-  let sawClose = false
 
-  while (i < len && angle > 0) {
+  const fail = (): number => {
+    for (const pos of openAngles) {
+      cache.failedStarts.add(pos)
+    }
+    return -1
+  }
+
+  while (i < len && openAngles.length > 0) {
     const c = code.charCodeAt(i)
     if (c === 39 || c === 34) {
       i = skipString(code, i, len, c)
@@ -1017,7 +1069,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 41) {
       if (paren === 0) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       paren--
       i++
@@ -1028,7 +1080,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 93) {
       if (bracket === 0) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       bracket--
       i++
@@ -1039,18 +1091,17 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
     else if (c === 125) {
       if (brace === 0) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       brace--
       i++
     }
     else if (c === 60) {
-      angle++
+      openAngles.push(i)
       i++
     }
     else if (c === 62) {
-      sawClose = true
-      angle--
+      openAngles.pop()
       i++
     }
     else if (c === 61) {
@@ -1058,7 +1109,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
         i += 2
       }
       else if (paren === 0 && brace === 0 && bracket === 0) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       else {
         i++
@@ -1068,24 +1119,23 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
       const end = scanIdentEnd(code, i, len)
       const k = skipWsAndComments(code, end, len)
       // A call such as `ref(0)` is a value expression, so this `<` is a comparison.
-      // `import(` and `new (` can appear in type positions.
+      // `import(`, `new (`, and object-type method signatures can appear in type positions.
       if (
         code.charCodeAt(k) === 40
         && !matchWord(code, i, end, 'import')
         && !matchWord(code, i, end, 'new')
-        // Inside an object type, `m()` is a method signature.
-        && brace === 0
+        && !(brace > 0 && paren === 0 && bracket === 0 && isObjectTypeMethodSignature(code, i, k, len))
       ) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       i = end
     }
     else if (paren === 0 && brace === 0 && bracket === 0) {
       if (c === 59) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124)) {
-        return { result: -1, end: i, sawClose }
+        return fail()
       }
       i++
     }
@@ -1094,8 +1144,8 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
     }
   }
 
-  if (angle !== 0 || paren !== 0 || brace !== 0 || bracket !== 0) {
-    return { result: -1, end: i, sawClose }
+  if (openAngles.length !== 0 || paren !== 0 || brace !== 0 || bracket !== 0) {
+    return fail()
   }
 
   // Disambiguate comparisons like `a < b > c` or `a < b > 0` on the same line
@@ -1130,7 +1180,7 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
   if (!sawNewline && j < len) {
     const nc = code.charCodeAt(j)
     if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57)) {
-      return { result: -1, end: i, sawClose }
+      return -1
     }
     if (isIdentStart(nc)) {
       const nEnd = scanIdentEnd(code, j, len)
@@ -1141,12 +1191,12 @@ function scanTypeArguments(code: string, start: number, len: number): { result: 
         && !matchWord(code, j, nEnd, 'instanceof')
         && !matchWord(code, j, nEnd, 'extends')
       ) {
-        return { result: -1, end: i, sawClose }
+        return -1
       }
     }
   }
 
-  return { result: i, end: i, sawClose }
+  return i
 }
 
 function skipBalancedExpr(code: string, start: number, end: number, stopChar1: number, stopChar2: number): number {
@@ -1669,7 +1719,7 @@ export function scanCode(
   let hasCJS = false
 
   let prevKind = K_START
-  const typeArgCache: TypeArgumentScanCache = { failStart: -1, failEnd: -1 }
+  const typeArgCache: TypeArgumentScanCache = { failedStarts: new Set() }
   let prevEnd = rangeStart
   let hadNewline = false
   let lastIdentWasMemberOrExtends = false
