@@ -813,6 +813,10 @@ function skipTypeAnnotation(code: string, start: number, len: number, stopAtBrac
       i = skipString(code, i, len, ch)
       continue
     }
+    if (ch === 96) {
+      i = skipTemplateLiteral(code, i + 1, len)
+      continue
+    }
     if (ch === 40) {
       p++
       i++
@@ -922,6 +926,310 @@ function skipGenericParams(code: string, start: number, len: number): number {
     }
   }
   return depth === 0 ? i : start
+}
+
+// Skip a template literal body (starting after the opening backtick), including nested
+// templates inside ${...} placeholders. Returns the index after the closing backtick.
+function skipTemplateLiteral(code: string, i: number, len: number): number {
+  while (i < len) {
+    const c = code.charCodeAt(i)
+    if (c === 96)
+      return i + 1
+    if (c === 92) {
+      i += 2
+      continue
+    }
+    if (c === 36 && code.charCodeAt(i + 1) === 123) {
+      i = skipTemplatePlaceholder(code, i + 2, len)
+      continue
+    }
+    i++
+  }
+  return len
+}
+
+function skipTemplatePlaceholder(code: string, i: number, len: number): number {
+  let depth = 1
+  while (i < len) {
+    const c = code.charCodeAt(i)
+    if (c === 39 || c === 34) {
+      i = skipString(code, i, len, c)
+      continue
+    }
+    if (c === 96) {
+      i = skipTemplateLiteral(code, i + 1, len)
+      continue
+    }
+    if (c === 47 && (code.charCodeAt(i + 1) === 47 || code.charCodeAt(i + 1) === 42)) {
+      i = skipWsAndComments(code, i, len)
+      continue
+    }
+    if (c === 123) {
+      depth++
+    }
+    else if (c === 125) {
+      depth--
+      if (depth === 0)
+        return i + 1
+    }
+    i++
+  }
+  return len
+}
+
+interface TypeArgumentScanCache {
+  // Indices of `<` already proven not to close as valid type arguments.
+  failedStarts: Set<number>
+}
+
+function isObjectTypeMethodSignature(code: string, openParen: number, len: number, prevToken: number, sawNewline: boolean): boolean {
+  // A method signature in an object type is preceded by '{', ';', ',' or a line break
+  // (not ':' as in a property value like x: ref(1)). Its parameter list is followed by
+  // ':' or, when the signature has no return type, by the end of the member (';', ',' or '}').
+  // prevToken is the last significant character before the method name, ignoring comments.
+  if (prevToken === 58 || (!sawNewline && prevToken !== 123 && prevToken !== 59 && prevToken !== 44)) {
+    return false
+  }
+  // Scan past balanced parentheses of the method signature and check for `: ReturnType`
+  let p = openParen + 1
+  let depth = 1
+  while (p < len && depth > 0) {
+    const ch = code.charCodeAt(p)
+    if (ch === 39 || ch === 34) {
+      p = skipString(code, p, len, ch)
+    }
+    else if (ch === 96) {
+      p = skipTemplateLiteral(code, p + 1, len)
+    }
+    else if (ch === 47 && (code.charCodeAt(p + 1) === 47 || code.charCodeAt(p + 1) === 42)) {
+      p = skipWsAndComments(code, p, len)
+    }
+    else if (ch === 40) {
+      depth++
+      p++
+    }
+    else if (ch === 41) {
+      depth--
+      p++
+    }
+    else {
+      p++
+    }
+  }
+  if (depth !== 0)
+    return false
+  const afterParen = skipWsAndComments(code, p, len)
+  const next = code.charCodeAt(afterParen)
+  return next === 58 || next === 59 || next === 44 || next === 125 || afterParen >= len
+}
+
+function trySkipTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
+  if (cache.failedStarts.has(start))
+    return -1
+  return scanTypeArguments(code, start, len, cache)
+}
+
+function scanTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
+  let i = start + 1
+  const openAngles: number[] = [start]
+  let paren = 0
+  let brace = 0
+  let bracket = 0
+  // Last significant character before the current position, and whether a line
+  // break appears between them. Comments and whitespace are not significant.
+  let prevToken = 0
+  let newlineSinceToken = false
+  // Innermost open '(' or '[' inside the current object type, or 0 when the
+  // innermost open delimiter is '{'. Method signatures sit directly in the object.
+  const delimiters: number[] = []
+  const crossesNewline = (from: number, to: number): boolean => {
+    for (let k = from; k < to; k++) {
+      if (isLineTerminator(code.charCodeAt(k)))
+        return true
+    }
+    return false
+  }
+
+  const fail = (): number => {
+    for (const pos of openAngles) {
+      cache.failedStarts.add(pos)
+    }
+    return -1
+  }
+
+  while (i < len && openAngles.length > 0) {
+    const c = code.charCodeAt(i)
+    const tokenStart = i
+    if (c === 39 || c === 34) {
+      i = skipString(code, i, len, c)
+    }
+    else if (c === 96) {
+      i = skipTemplateLiteral(code, i + 1, len)
+    }
+    else if (c === 47 && (code.charCodeAt(i + 1) === 47 || code.charCodeAt(i + 1) === 42)) {
+      i = skipWsAndComments(code, i, len)
+    }
+    else if (c === 40) {
+      paren++
+      delimiters.push(c)
+      i++
+    }
+    else if (c === 41) {
+      if (paren === 0) {
+        return fail()
+      }
+      paren--
+      delimiters.pop()
+      i++
+    }
+    else if (c === 91) {
+      bracket++
+      delimiters.push(c)
+      i++
+    }
+    else if (c === 93) {
+      if (bracket === 0) {
+        return fail()
+      }
+      bracket--
+      delimiters.pop()
+      i++
+    }
+    else if (c === 123) {
+      brace++
+      delimiters.push(c)
+      i++
+    }
+    else if (c === 125) {
+      if (brace === 0) {
+        return fail()
+      }
+      brace--
+      delimiters.pop()
+      i++
+    }
+    else if (c === 60) {
+      openAngles.push(i)
+      i++
+    }
+    else if (c === 62) {
+      openAngles.pop()
+      i++
+    }
+    else if (c === 61) {
+      if (code.charCodeAt(i + 1) === 62) {
+        i += 2
+      }
+      else if (paren === 0 && brace === 0 && bracket === 0) {
+        return fail()
+      }
+      else {
+        i++
+      }
+    }
+    else if (isIdentStart(c) && !isIdentPart(code.charCodeAt(i - 1))) {
+      const end = scanIdentEnd(code, i, len)
+      const k = skipWsAndComments(code, end, len)
+      // A call such as `ref(0)` is a value expression, so this `<` is a comparison.
+      // `import(`, `new (`, and object-type method signatures can appear in type positions.
+      if (
+        code.charCodeAt(k) === 40
+        && !matchWord(code, i, end, 'import')
+        && !matchWord(code, i, end, 'new')
+        && !(
+          brace > 0
+          && delimiters[delimiters.length - 1] === 123
+          && isObjectTypeMethodSignature(code, k, len, prevToken, newlineSinceToken)
+        )
+      ) {
+        return fail()
+      }
+      i = end
+    }
+    else if (paren === 0 && brace === 0 && bracket === 0) {
+      if (c === 59) {
+        return fail()
+      }
+      if ((c === 38 && code.charCodeAt(i + 1) === 38) || (c === 124 && code.charCodeAt(i + 1) === 124)) {
+        return fail()
+      }
+      i++
+    }
+    else {
+      i++
+    }
+    // Track the previous significant token for method signature checks.
+    if (c === 32 || c === 9 || c === 12 || c === 11) {
+      // Whitespace is not significant.
+    }
+    else if (isLineTerminator(c)) {
+      newlineSinceToken = true
+    }
+    else if (c === 47 && (code.charCodeAt(tokenStart + 1) === 47 || code.charCodeAt(tokenStart + 1) === 42)) {
+      if (crossesNewline(tokenStart, i))
+        newlineSinceToken = true
+    }
+    else {
+      // A multi-line string or template ends the token here, so only a line break
+      // after it counts. Other significant characters are single characters.
+      prevToken = code.charCodeAt(i - 1)
+      newlineSinceToken = false
+    }
+  }
+
+  if (openAngles.length !== 0 || paren !== 0 || brace !== 0 || bracket !== 0) {
+    return fail()
+  }
+
+  // Disambiguate comparisons like `a < b > c` or `a < b > 0` on the same line
+  let j = i
+  let sawNewline = false
+  while (j < len) {
+    const ch = code.charCodeAt(j)
+    if (ch === 32 || ch === 9 || ch === 12 || ch === 11) {
+      j++
+    }
+    else if (isLineTerminator(ch)) {
+      sawNewline = true
+      break
+    }
+    else if (ch === 47 && (code.charCodeAt(j + 1) === 47 || code.charCodeAt(j + 1) === 42)) {
+      const next = skipWsAndComments(code, j, len)
+      for (let k = j; k < next; k++) {
+        if (isLineTerminator(code.charCodeAt(k))) {
+          sawNewline = true
+          break
+        }
+      }
+      j = next
+      if (sawNewline)
+        break
+    }
+    else {
+      break
+    }
+  }
+
+  if (!sawNewline && j < len) {
+    const nc = code.charCodeAt(j)
+    if (nc === 39 || nc === 34 || (nc >= 48 && nc <= 57)) {
+      return -1
+    }
+    if (isIdentStart(nc)) {
+      const nEnd = scanIdentEnd(code, j, len)
+      if (
+        !matchWord(code, j, nEnd, 'as')
+        && !matchWord(code, j, nEnd, 'satisfies')
+        && !matchWord(code, j, nEnd, 'in')
+        && !matchWord(code, j, nEnd, 'instanceof')
+        && !matchWord(code, j, nEnd, 'extends')
+      ) {
+        return -1
+      }
+    }
+  }
+
+  return i
 }
 
 function skipBalancedExpr(code: string, start: number, end: number, stopChar1: number, stopChar2: number): number {
@@ -1444,6 +1752,7 @@ export function scanCode(
   let hasCJS = false
 
   let prevKind = K_START
+  const typeArgCache: TypeArgumentScanCache = { failedStarts: new Set() }
   let prevEnd = rangeStart
   let hadNewline = false
   let lastIdentWasMemberOrExtends = false
@@ -1668,6 +1977,19 @@ export function scanCode(
 
         case 99: { // const, class, catch, case
           if (idLen === 5 && matchWord(code, idStart, idEnd, 'const')) {
+            if (
+              !nl
+              && prevK === K_IDENT
+              && prevE >= 2
+              && code.charCodeAt(prevE - 2) === 97
+              && code.charCodeAt(prevE - 1) === 115
+              && (prevE === 2 || !isIdentPart(code.charCodeAt(prevE - 3)))
+            ) {
+              prevKind = K_IDENT
+              prevEnd = idEnd
+              handledKw = true
+              break
+            }
             const np = skipWsAndComments(code, idEnd, len)
             if (np < len && isIdentStart(code.charCodeAt(np))) {
               const kwEnd = scanIdentEnd(code, np, len)
@@ -2433,14 +2755,18 @@ export function scanCode(
         if (declTop > 0) {
           const dt = declTop - 1
           if (braceDepth === dBrace[dt] && parenDepth === dParen[dt] && bracketDepth === dBracket[dt]) {
-            parseDeclFrom = skipWsAndComments(code, i, len)
-            parseDeclTarget = dTarget[dt]
-            parseDeclIsFor = dIsFor[dt] === 1
-            pendingBraceIsFn = false
-            pendingBraceStart = -1
-            pendingBraceBindings = undefined
-            pendingFnName = undefined
-            continue
+            const nextDecl = skipWsAndComments(code, i, len)
+            const nc = nextDecl < len ? code.charCodeAt(nextDecl) : 0
+            if (nextDecl < len && (isIdentStart(nc) || nc === 123 || nc === 91)) {
+              parseDeclFrom = nextDecl
+              parseDeclTarget = dTarget[dt]
+              parseDeclIsFor = dIsFor[dt] === 1
+              pendingBraceIsFn = false
+              pendingBraceStart = -1
+              pendingBraceBindings = undefined
+              pendingFnName = undefined
+              continue
+            }
           }
         }
         prevKind = K_REGEX_PUNCT
@@ -2653,6 +2979,14 @@ export function scanCode(
       }
 
       case 60: { // `<`
+        if (prevKind === K_IDENT) {
+          const afterTypeArgs = trySkipTypeArguments(code, i, len, typeArgCache)
+          if (afterTypeArgs !== -1) {
+            i = afterTypeArgs
+            prevKind = K_IDENT
+            break
+          }
+        }
         i++
         prevKind = K_LT
         break
