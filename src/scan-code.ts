@@ -1039,6 +1039,9 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
   // break appears between them. Comments and whitespace are not significant.
   let prevToken = 0
   let newlineSinceToken = false
+  // Innermost open '(' or '[' inside the current object type, or 0 when the
+  // innermost open delimiter is '{'. Method signatures sit directly in the object.
+  const delimiters: number[] = []
   const crossesNewline = (from: number, to: number): boolean => {
     for (let k = from; k < to; k++) {
       if (isLineTerminator(code.charCodeAt(k)))
@@ -1068,6 +1071,7 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
     }
     else if (c === 40) {
       paren++
+      delimiters.push(c)
       i++
     }
     else if (c === 41) {
@@ -1075,10 +1079,12 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
         return fail()
       }
       paren--
+      delimiters.pop()
       i++
     }
     else if (c === 91) {
       bracket++
+      delimiters.push(c)
       i++
     }
     else if (c === 93) {
@@ -1086,10 +1092,12 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
         return fail()
       }
       bracket--
+      delimiters.pop()
       i++
     }
     else if (c === 123) {
       brace++
+      delimiters.push(c)
       i++
     }
     else if (c === 125) {
@@ -1097,6 +1105,7 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
         return fail()
       }
       brace--
+      delimiters.pop()
       i++
     }
     else if (c === 60) {
@@ -1127,7 +1136,11 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
         code.charCodeAt(k) === 40
         && !matchWord(code, i, end, 'import')
         && !matchWord(code, i, end, 'new')
-        && !(brace > 0 && isObjectTypeMethodSignature(code, k, len, prevToken, newlineSinceToken))
+        && !(
+          brace > 0
+          && delimiters[delimiters.length - 1] === 123
+          && isObjectTypeMethodSignature(code, k, len, prevToken, newlineSinceToken)
+        )
       ) {
         return fail()
       }

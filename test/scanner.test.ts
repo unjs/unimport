@@ -475,6 +475,7 @@ describe('ts type assertions and generic type arguments', () => {
       'const y = a < [{ x: ref(1) }] > (2)\n',
       'const y = a < ({ x: ref(1) }) > (2)\n',
       'const y = a < { m() { return ref(1) } } > (2)\n',
+      'const y = a < { x: (0, ref(), 0) } > (2)\n',
     ]
     for (const code of cases) {
       expect((await injectImports(code, 'file.ts')).code)
