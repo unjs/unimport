@@ -813,6 +813,10 @@ function skipTypeAnnotation(code: string, start: number, len: number, stopAtBrac
       i = skipString(code, i, len, ch)
       continue
     }
+    if (ch === 96) {
+      i = skipTemplateLiteral(code, i + 1, len)
+      continue
+    }
     if (ch === 40) {
       p++
       i++
@@ -978,26 +982,12 @@ interface TypeArgumentScanCache {
   failedStarts: Set<number>
 }
 
-function isObjectTypeMethodSignature(code: string, identStart: number, openParen: number, len: number): boolean {
-  // A method signature in an object type is preceded by `{`, `;`, `,`, or a line break
-  // (not `:` as in `{ x: ref(1) }`), and its parameter list is followed by `:`.
-  let prev = identStart - 1
-  let sawNewline = false
-  while (prev >= 0) {
-    const ch = code.charCodeAt(prev)
-    if (ch === 10 || ch === 13) {
-      sawNewline = true
-      prev--
-    }
-    else if (ch === 32 || ch === 9) {
-      prev--
-    }
-    else {
-      break
-    }
-  }
-  const prevChar = prev >= 0 ? code.charCodeAt(prev) : 0
-  if (prevChar === 58 || (!sawNewline && prevChar !== 123 && prevChar !== 59 && prevChar !== 44)) {
+function isObjectTypeMethodSignature(code: string, openParen: number, len: number, prevToken: number, sawNewline: boolean): boolean {
+  // A method signature in an object type is preceded by '{', ';', ',' or a line break
+  // (not ':' as in a property value like x: ref(1)). Its parameter list is followed by
+  // ':' or, when the signature has no return type, by the end of the member (';', ',' or '}').
+  // prevToken is the last significant character before the method name, ignoring comments.
+  if (prevToken === 58 || (!sawNewline && prevToken !== 123 && prevToken !== 59 && prevToken !== 44)) {
     return false
   }
   // Scan past balanced parentheses of the method signature and check for `: ReturnType`
@@ -1029,7 +1019,8 @@ function isObjectTypeMethodSignature(code: string, identStart: number, openParen
   if (depth !== 0)
     return false
   const afterParen = skipWsAndComments(code, p, len)
-  return code.charCodeAt(afterParen) === 58
+  const next = code.charCodeAt(afterParen)
+  return next === 58 || next === 59 || next === 44 || next === 125 || afterParen >= len
 }
 
 function trySkipTypeArguments(code: string, start: number, len: number, cache: TypeArgumentScanCache): number {
@@ -1044,6 +1035,17 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
   let paren = 0
   let brace = 0
   let bracket = 0
+  // Last significant character before the current position, and whether a line
+  // break appears between them. Comments and whitespace are not significant.
+  let prevToken = 0
+  let newlineSinceToken = false
+  const crossesNewline = (from: number, to: number): boolean => {
+    for (let k = from; k < to; k++) {
+      if (isLineTerminator(code.charCodeAt(k)))
+        return true
+    }
+    return false
+  }
 
   const fail = (): number => {
     for (const pos of openAngles) {
@@ -1054,6 +1056,7 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
 
   while (i < len && openAngles.length > 0) {
     const c = code.charCodeAt(i)
+    const tokenStart = i
     if (c === 39 || c === 34) {
       i = skipString(code, i, len, c)
     }
@@ -1124,7 +1127,7 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
         code.charCodeAt(k) === 40
         && !matchWord(code, i, end, 'import')
         && !matchWord(code, i, end, 'new')
-        && !(brace > 0 && paren === 0 && bracket === 0 && isObjectTypeMethodSignature(code, i, k, len))
+        && !(brace > 0 && isObjectTypeMethodSignature(code, k, len, prevToken, newlineSinceToken))
       ) {
         return fail()
       }
@@ -1141,6 +1144,23 @@ function scanTypeArguments(code: string, start: number, len: number, cache: Type
     }
     else {
       i++
+    }
+    // Track the previous significant token for method signature checks.
+    if (c === 32 || c === 9 || c === 12 || c === 11) {
+      // Whitespace is not significant.
+    }
+    else if (isLineTerminator(c)) {
+      newlineSinceToken = true
+    }
+    else if (c === 47 && (code.charCodeAt(tokenStart + 1) === 47 || code.charCodeAt(tokenStart + 1) === 42)) {
+      if (crossesNewline(tokenStart, i))
+        newlineSinceToken = true
+    }
+    else {
+      // A multi-line string or template ends the token here, so only a line break
+      // after it counts. Other significant characters are single characters.
+      prevToken = code.charCodeAt(i - 1)
+      newlineSinceToken = false
     }
   }
 

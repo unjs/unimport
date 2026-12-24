@@ -450,6 +450,59 @@ describe('ts type assertions and generic type arguments', () => {
     expect((await injectImports(typeOnly, 'file.ts')).code).toBe(typeOnly)
   })
 
+  it('injects imports after object type method signatures with comments, no return type, or nesting', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      'const c = d as Map<{ /* note */ m(): void }, ref>\nref()\n',
+      'const c = d as Map<{ // note\n m(): void }, ref>\nref()\n',
+      'const c = d as Map<{ /* a\n b */ m(): void }, ref>\nref()\n',
+      'const c = d as Map<{ m() }, ref>\nref()\n',
+      'const c = d as Map<{ m(); n(): void }, ref>\nref()\n',
+      'const c = d as Map<[{ m(): void }], ref>\nref()\n',
+      'const c = d as Map<({ m(): void }), ref>\nref()\n',
+      'const c = d as Map<[({ m() })], ref>\nref()\n',
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('keeps calls inside object literals nested in comparisons', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      'const y = a < { x: /* note */ ref(1) } > (2)\n',
+      'const y = a < [{ x: ref(1) }] > (2)\n',
+      'const y = a < ({ x: ref(1) }) > (2)\n',
+      'const y = a < { m() { return ref(1) } } > (2)\n',
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+  })
+
+  it('injects imports after template literal types with placeholders', async () => {
+    const { injectImports } = createVueUnimport()
+    const cases = [
+      // eslint-disable-next-line no-template-curly-in-string
+      'const u = a ? f(b) : `x${c}`\nconst state = ref(u)\n',
+      // eslint-disable-next-line no-template-curly-in-string
+      'function f(): `v${number}` { return g() }\nconst state = ref(1)\n',
+      // eslint-disable-next-line no-template-curly-in-string
+      'function f(x: `a${b}`) { ref(1) }\n',
+    ]
+    for (const code of cases) {
+      expect((await injectImports(code, 'file.ts')).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+    // An auto-import inside the placeholder is still found.
+    // eslint-disable-next-line no-template-curly-in-string
+    const inner = 'const u = a ? f(b) : `x${ref(c)}`\n'
+    expect((await injectImports(inner, 'file.ts')).code)
+      .toBe(`import { ref } from 'vue';\n${inner}`)
+  })
+
   it('preserves multi-declarator parsing after as const and comparisons', async () => {
     const { injectImports } = createVueUnimport()
     const code1 = `const a = 'x' as const, ref = 2\nconsole.log(a, ref)`
