@@ -356,7 +356,7 @@ async function injectImports(
   const detectResult = (
     !hasMatchImportsAddon
       ? (isRegexParser
-          ? detectImportsRegexSync(s ?? original, ctx, map, options)
+          ? detectImportsRegexSync(s ?? original, ctx, map, options, id)
           : detectImportsSync(s ?? original, ctx, map, options, id) ?? await detectImports(s ?? original, ctx, options, id))
       : await detectImports(s ?? original, ctx, options, id)
   ) as InternalDetectImportResult
