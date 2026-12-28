@@ -1704,6 +1704,7 @@ export function scanCode(
   collectAllIdentifiers: boolean,
   rangeStart = 0,
   rangeEnd = code.length,
+  allowTypeArguments = true,
 ): ScanCodeResult {
   const len = rangeEnd
   const staticImports: ScannedStaticImport[] = []
@@ -1815,7 +1816,7 @@ export function scanCode(
               addShadowScope(shadowScopes ??= new Map(), binds[k], sObj[parseDeclTarget] ??= { start: sStart[parseDeclTarget], end: len })
           }
           for (let k = 0; k < exprs.length; k += 2) {
-            const sub = scanCode(code, importMap, filter, collectAllIdentifiers, exprs[k], exprs[k + 1])
+            const sub = scanCode(code, importMap, filter, collectAllIdentifiers, exprs[k], exprs[k + 1], allowTypeArguments)
             for (const [n, p] of sub.occurrenceMap)
               recordOcc(rawOccurrences, n, p)
           }
@@ -2054,7 +2055,7 @@ export function scanCode(
                 cur = skipWsAndComments(code, skipTypeAnnotation(code, cur + 1, len), len)
               if (cur < len && code.charCodeAt(cur) === 41) {
                 for (let k = 0; k < exprs.length; k += 2) {
-                  const sub = scanCode(code, importMap, filter, collectAllIdentifiers, exprs[k], exprs[k + 1])
+                  const sub = scanCode(code, importMap, filter, collectAllIdentifiers, exprs[k], exprs[k + 1], allowTypeArguments)
                   for (const [n, p] of sub.occurrenceMap)
                     recordOcc(rawOccurrences, n, p)
                 }
@@ -2979,7 +2980,7 @@ export function scanCode(
       }
 
       case 60: { // `<`
-        if (prevKind === K_IDENT) {
+        if (allowTypeArguments && prevKind === K_IDENT) {
           const afterTypeArgs = trySkipTypeArguments(code, i, len, typeArgCache)
           if (afterTypeArgs !== -1) {
             i = afterTypeArgs

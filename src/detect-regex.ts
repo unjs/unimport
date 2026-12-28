@@ -92,17 +92,31 @@ function finalizeDetectResult(
   return result
 }
 
+const JS_ONLY_EXT_RE = /\.[mc]?jsx?$/i
+
+function allowsTypeArguments(id?: string): boolean {
+  if (!id)
+    return true
+  const queryIndex = id.indexOf('?')
+  const filename = queryIndex === -1 ? id : id.slice(0, queryIndex)
+  const hashIndex = filename.indexOf('#')
+  const cleanFilename = hashIndex === -1 ? filename : filename.slice(0, hashIndex)
+  return !JS_ONLY_EXT_RE.test(cleanFilename)
+}
+
 export function detectImportsRegexSync(
   code: string | MagicString,
   ctx: UnimportContext,
   map: Map<string, Import>,
   options?: InjectImportsOptions,
+  id?: string,
 ): InternalDetectImportResult {
   const original = typeof code === 'string' ? code : code.original
   const autoImport = options?.autoImport !== false
+  const allowTypeArguments = allowsTypeArguments(id)
   const { isCJSContext, staticImports, occurrenceMap } = autoImport
-    ? scanCode(original, map, getImportMapFilter(map), false)
-    : scanCode(original, EMPTY_MAP, EMPTY_FILTER, false)
+    ? scanCode(original, map, getImportMapFilter(map), false, 0, original.length, allowTypeArguments)
+    : scanCode(original, EMPTY_MAP, EMPTY_FILTER, false, 0, original.length, allowTypeArguments)
 
   const matchedImports: Import[] = []
   let firstOccurrence = Number.POSITIVE_INFINITY
@@ -125,17 +139,19 @@ export async function detectImportsRegex(
   code: string | MagicString,
   ctx: UnimportContext,
   options?: InjectImportsOptions,
+  id?: string,
 ): Promise<InternalDetectImportResult> {
   const map = await ctx.getImportMap()
   const hasMatchImportsAddon = ctx.addons.length > 0 && ctx.addons.some(addon => addon.matchImports)
   if (!hasMatchImportsAddon)
-    return detectImportsRegexSync(code, ctx, map, options)
+    return detectImportsRegexSync(code, ctx, map, options, id)
 
   const original = typeof code === 'string' ? code : code.original
   const autoImport = options?.autoImport !== false
+  const allowTypeArguments = allowsTypeArguments(id)
   const { isCJSContext, staticImports, occurrenceMap } = autoImport
-    ? scanCode(original, map, getImportMapFilter(map), true)
-    : scanCode(original, EMPTY_MAP, EMPTY_FILTER, false)
+    ? scanCode(original, map, getImportMapFilter(map), true, 0, original.length, allowTypeArguments)
+    : scanCode(original, EMPTY_MAP, EMPTY_FILTER, false, 0, original.length, allowTypeArguments)
 
   let matchedImports: Import[] = []
   let firstOccurrence = Number.POSITIVE_INFINITY

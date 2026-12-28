@@ -52,6 +52,6 @@ export async function detectImports(
       })
       return oxcPromise.then(m => m.detectImportsOxc(code, ctx, options, id))
     default:
-      return detectImportsRegex(code, ctx, options)
+      return detectImportsRegex(code, ctx, options, id)
   }
 }

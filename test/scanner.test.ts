@@ -513,4 +513,17 @@ describe('ts type assertions and generic type arguments', () => {
     expect((await injectImports(code2, 'file.ts')).code)
       .toBe(`import { ref, computed } from 'vue';\n${code2}`)
   })
+
+  it('preserves JavaScript comparisons that resemble generic calls', async () => {
+    const { injectImports } = createVueUnimport()
+    const code = 'const y = a < ref > (b)\n'
+    for (const id of ['file.js', 'file.mjs', 'file.cjs', 'file.jsx', 'file.js?v=1']) {
+      expect((await injectImports(code, id)).code)
+        .toBe(`import { ref } from 'vue';\n${code}`)
+    }
+    // In TypeScript files, generic call type arguments are still skipped.
+    expect((await injectImports(code, 'file.ts')).code).toBe(code)
+    expect((await injectImports('const y = fn<ref>(b)\n', 'file.ts')).code)
+      .toBe('const y = fn<ref>(b)\n')
+  })
 })
