@@ -294,6 +294,40 @@ const MASK_FN_EXPR_PREFIX = (1 << K_REGEX_PUNCT)
   | (1 << K_QUESTION)
   | (1 << K_KW_EXPR_ONLY)
 
+function hasParamAnnotation(code: string, from: number, to: number): boolean {
+  let depth = 0
+  for (let k = from; k < to; k++) {
+    const ch = code.charCodeAt(k)
+    if (ch === 34 || ch === 39 || ch === 96) {
+      k++
+      while (k < to && code.charCodeAt(k) !== ch) {
+        if (code.charCodeAt(k) === 92)
+          k++
+        k++
+      }
+    }
+    else if (ch === 40 || ch === 91 || ch === 123) {
+      depth++
+    }
+    else if (ch === 41 || ch === 93 || ch === 125) {
+      depth--
+    }
+    else if (ch === 58 && depth === 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function isFollowedByNewline(code: string, from: number, len: number): boolean {
+  const next = skipWsAndComments(code, from, len)
+  for (let k = from; k < next; k++) {
+    if (isLineTerminator(code.charCodeAt(k)))
+      return true
+  }
+  return false
+}
+
 const MASK_EXPR_END = (1 << K_IDENT)
   | (1 << K_NUMBER)
   | (1 << K_STRING)
@@ -1446,6 +1480,7 @@ export function scanCode(
   let prevKind = K_START
   let prevEnd = rangeStart
   let hadNewline = false
+  let arrowTyped = false
   let lastIdentWasMemberOrExtends = false
 
   let pendingBraceIsFn = false
@@ -1795,7 +1830,7 @@ export function scanCode(
             handledKw = true
           }
           else if (idLen === 4 && matchWord(code, idStart, idEnd, 'void')) {
-            prevKind = K_KW_EXPR_ONLY
+            prevKind = prevK === K_ARROW && arrowTyped && isFollowedByNewline(code, idEnd, len) ? K_IDENT : K_KW_EXPR_ONLY
             prevEnd = idEnd
             handledKw = true
           }
@@ -2120,6 +2155,7 @@ export function scanCode(
             arrowTop++
           }
         }
+        arrowTyped = false
         prevKind = K_ARROW
         prevEnd = i
         continue
@@ -2299,6 +2335,7 @@ export function scanCode(
                 aBracket[arrowTop] = bracketDepth
                 arrowTop++
               }
+              arrowTyped = hasParamAnnotation(code, openPos + 1, closePos)
               prevKind = K_ARROW
               prevEnd = i
               hadNewline = false
@@ -2598,6 +2635,7 @@ export function scanCode(
         const c2 = code.charCodeAt(i + 1)
         if (c2 === 62) {
           i += 2
+          arrowTyped = false
           prevKind = K_ARROW
         }
         else if (c2 === 61) {
