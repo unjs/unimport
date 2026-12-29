@@ -294,6 +294,15 @@ const MASK_FN_EXPR_PREFIX = (1 << K_REGEX_PUNCT)
   | (1 << K_QUESTION)
   | (1 << K_KW_EXPR_ONLY)
 
+function isFollowedByNewline(code: string, from: number, len: number): boolean {
+  const next = skipWsAndComments(code, from, len)
+  for (let k = from; k < next; k++) {
+    if (isLineTerminator(code.charCodeAt(k)))
+      return true
+  }
+  return false
+}
+
 const MASK_EXPR_END = (1 << K_IDENT)
   | (1 << K_NUMBER)
   | (1 << K_STRING)
@@ -1795,7 +1804,7 @@ export function scanCode(
             handledKw = true
           }
           else if (idLen === 4 && matchWord(code, idStart, idEnd, 'void')) {
-            prevKind = K_KW_EXPR_ONLY
+            prevKind = prevK === K_ARROW && isFollowedByNewline(code, idEnd, len) ? K_IDENT : K_KW_EXPR_ONLY
             prevEnd = idEnd
             handledKw = true
           }

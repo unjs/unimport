@@ -341,6 +341,27 @@ describe('single-pass scanner edge cases', () => {
       expect(actualWord.mappings).toBe(expectedWord.mappings)
     })
   })
+
+  describe('function type aliases returning void', () => {
+    it('does not shadow names that are parameters of a function type', async () => {
+      const { injectImports } = createVueUnimport()
+      const cases = [
+        `type Cb = (ref: string) => void\nexport const x = () => ref(1)`,
+        `type Cb = (ref: string, n: number) => void\nfunction f() { return ref(1) }`,
+        `type Cb = (ref: string) => void\nimport a from 'a'\nref(1)`,
+      ]
+      for (const code of cases) {
+        const res = await injectImports(code, 'file.ts')
+        expect(res.code).toContain(`import { ref } from 'vue'`)
+      }
+    })
+
+    it('keeps the parameter shadowing for arrows returning a void expression', async () => {
+      const { injectImports } = createVueUnimport()
+      const res = await injectImports(`const f = (ref) => void ref(1)`, 'file.ts')
+      expect(res.code).toBe(`const f = (ref) => void ref(1)`)
+    })
+  })
 })
 
 describe('generatePrependBoundarySourceMap parity with MagicString', () => {
