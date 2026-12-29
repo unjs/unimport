@@ -356,6 +356,12 @@ describe('single-pass scanner edge cases', () => {
       }
     })
 
+    it('keeps regex recognition after a runtime void on its own line', async () => {
+      const { injectImports } = createVueUnimport()
+      const res = await injectImports(`const f = () => void\n/"/.test(s)\nref(1)`, 'file.ts')
+      expect(res.code).toContain(`import { ref } from 'vue'`)
+    })
+
     it('keeps the parameter shadowing for arrows returning a void expression', async () => {
       const { injectImports } = createVueUnimport()
       const res = await injectImports(`const f = (ref) => void ref(1)`, 'file.ts')
